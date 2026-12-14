@@ -235,7 +235,20 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
     // The loader injects user files itself, so the in-app settings can switch each one off.
     // Names are already restricted to [A-Za-z0-9._-], so they are safe inside a JS string.
     let names: Vec<String> = user.iter().map(|(n, _)| format!("\"{n}\"")).collect();
-    let manifest = format!("window.solsticeFiles=[{}];\n", names.join(","));
+    let mut manifest = format!("window.solsticeFiles=[{}];\n", names.join(","));
+    // Every GraphQL operation in Spotify's bundle (name -> [kind, hash]), so solstice.graphql() can call any of them
+    // without loading the code that defines it. Later duplicates of a name just overwrite earlier ones in JS.
+    let mut gql = Vec::new();
+    for i in 0..zin.len() {
+        let mut f = zin.by_index(i)?;
+        if !f.name().ends_with(".js") {
+            continue;
+        }
+        let mut js = Vec::new();
+        f.read_to_end(&mut js)?;
+        gql.extend(gql_ops(&js).into_iter().map(|(n, kind, hash)| format!("\"{n}\":[\"{kind}\",\"{hash}\"]")));
+    }
+    manifest += &format!("window.solsticeGql={{{}}};\n", gql.join(","));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let mut zout = ZipWriter::new(File::create(dst)?);
@@ -259,6 +272,28 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
     Ok(skipped)
 }
 
+/// GraphQL operations defined in Spotify's bundle as `"name","query","<64 hex>"` (or "mutation"), as
+/// (name, kind, hash). Names are ASCII letters/digits only and hashes hex, so all are safe in a JS string.
+fn gql_ops(js: &[u8]) -> Vec<(String, &'static str, String)> {
+    let mut out = Vec::new();
+    for (kind, pat) in [("query", &b"\",\"query\",\""[..]), ("mutation", &b"\",\"mutation\",\""[..])] {
+        let kind_pat = pat;
+        let mut from = 0;
+        while let Some(at) = js[from..].windows(kind_pat.len()).position(|w| w == kind_pat).map(|p| p + from) {
+            from = at + kind_pat.len();
+            let hash = &js[from..js.len().min(from + 65)];
+            let name_start = js[..at].iter().rposition(|&c| c == b'"').map_or(at, |q| q + 1);
+            let name = &js[name_start..at];
+            if hash.len() == 65 && hash[..64].iter().all(u8::is_ascii_hexdigit) && hash[64] == b'"'
+                && !name.is_empty() && name.iter().all(u8::is_ascii_alphanumeric)
+            {
+                out.push((String::from_utf8_lossy(name).into_owned(), kind, String::from_utf8_lossy(&hash[..64]).into_owned()));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +308,14 @@ mod tests {
                 (f.name().to_string(), b)
             })
             .collect()
+    }
+
+    #[test]
+    fn finds_graphql_operation_names() {
+        let h = "a".repeat(64);
+        let js = format!(r#"new i.l("getAlbum","query","{h}",null);x("bad name","query","{h}");y("addToLibrary","mutation","{h}");z("short","query","abc")"#);
+        let got: Vec<_> = gql_ops(js.as_bytes()).into_iter().map(|(n, k, h)| (n, k, h.len())).collect();
+        assert_eq!(got, [("getAlbum".into(), "query", 64), ("addToLibrary".into(), "mutation", 64)]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ declare global {
   }
 }
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
@@ -75,6 +75,18 @@ const api = {
       }
     }
     throw new Error(`solstice: no service named ${name}`);
+  },
+
+  /**
+   * Run one of Spotify's own GraphQL operations by name, e.g. graphql("getAlbum", { uri, locale: "", offset: 0, limit: 50 }).
+   * The patcher records every operation's hash (window.solsticeGql); a plain {name, operation, sha256Hash} works as
+   * the definition (checked live), so no Spotify code has to be loaded. Returns Spotify's raw { data, errors }.
+   */
+  async graphql(name: string, variables: Record<string, unknown>): Promise<any> {
+    if (!platform) throw new Error("solstice: not ready yet, await solstice.ready");
+    const op: [string, string] | undefined = (window as any).solsticeGql?.[name];
+    if (!op) throw new Error(`solstice: no GraphQL operation named ${name}`);
+    return platform.getGraphQLLoader()({ name, operation: op[0], sha256Hash: op[1], value: null }, variables);
   },
 
   /** Spotify's own services, as is. Method lists: see README. */
