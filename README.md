@@ -14,6 +14,13 @@ solstice status      is Spotify patched?
 
 Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`. Solstice picks up changes within about 10 seconds; restart Spotify (tray → Quit, then reopen) to see them. File names may only use letters, digits, `.`, `_` and `-`.
 
+## Inside Spotify
+
+| | |
+|---|---|
+| **Alt+Shift+S** (or click the startup banner) | Solstice settings: switch each theme or extension on or off |
+| **Alt+Shift+R** | reload Spotify's window to pick up changes |
+
 `solstice apply` / `restore` patch or unpatch once. After `install`, the background watcher re-applies within 10 seconds of a `restore`, so use `uninstall` to really undo.
 
 Logs: `%LOCALAPPDATA%\solstice\watch.log`.
@@ -23,7 +30,9 @@ Logs: `%LOCALAPPDATA%\solstice\watch.log`.
 - `solstice-theme.css`: warm near-black with amber in place of Spotify green.
 - `skip-list.js`: Alt+Shift+B blocks the current track and it's skipped every time it comes up; Alt+Shift+B on it again, or Alt+Shift+U right after a skip, unblocks it. The list is kept in Spotify's localStorage.
 
-Copy either into the extensions folder to use it.
+- `stats.js`: counts what you play (kept only on this PC); Alt+Shift+T shows top tracks and artists.
+
+Copy any of them into the extensions folder to use it.
 
 ## Writing an extension
 
@@ -58,10 +67,11 @@ Copy either into the extensions folder to use it.
 | `solstice.service(name)` | any other registry service by its name |
 | `solstice.platform` | Spotify's platform object (`getSettingsAPI`, `getEqualizerAPI`, `getHistory`, …) |
 | `solstice.findSource(regex)` | ids of modules whose code matches; reads text, runs nothing |
+| `solstice.settings()` | open the settings dialog |
 
 ## How it works
 
-`solstice.exe` rewrites `%APPDATA%\Spotify\Apps\xpui.spa` (a zip of Spotify's UI), adding one script tag to `index.html` plus `solstice.js` and your files. The original is kept as `xpui.spa.solstice-bak`.
+`solstice.exe` rewrites `%APPDATA%\Spotify\Apps\xpui.spa` (a zip of Spotify's UI), adding one script tag to `index.html` plus `solstice.js` and your files. The loader then injects each file you haven't switched off in settings (stored in Spotify's localStorage as `solstice.disabled`). The original is kept as `xpui.spa.solstice-bak`.
 
 Inside Spotify, the loader gets rspack's `require` by pushing a fake chunk onto `rspackChunk`, finds the platform object in the React tree, and resolves services from `platform.getRegistry()` with the `Symbol("PlayerAPI")`-style tokens it finds by searching module source. Nothing depends on minified names or module ids.
 

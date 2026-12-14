@@ -5,6 +5,8 @@
 // a tiny module like `let r=(0,i(62359).u)("PlayerAPI")`. We find those modules by their source text,
 // so nothing depends on minified names or module ids.
 
+import { loadUserFiles, openSettings } from "./settings";
+
 type Require = ((id: string | number) => any) & { m: Record<string, Function> };
 
 declare global {
@@ -14,7 +16,8 @@ declare global {
   }
 }
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
+let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
 const CORE_SERVICES = ["PlayerAPI", "PlaybackAPI", "LibraryAPI", "PlaylistAPI"];
@@ -84,6 +87,11 @@ const api = {
     return api.service("PlaylistAPI");
   },
 
+  /** Open the Solstice settings dialog (also Alt+Shift+S, or click the startup banner). */
+  settings(): void {
+    openSettings(VERSION, () => status);
+  },
+
   /** The platform object itself (getRegistry, getSettingsAPI, getEqualizerAPI, getHistory, ...). */
   get platform(): any {
     return platform;
@@ -148,12 +156,15 @@ function banner(text: string) {
   const el = document.createElement("button");
   el.id = "solstice-banner";
   el.setAttribute("role", "status");
-  el.title = "Click to dismiss";
+  el.title = "Open Solstice settings";
   el.textContent = text;
   el.style.cssText =
     "position:fixed;bottom:96px;right:16px;z-index:99999;padding:8px 14px;border:0;border-radius:8px;" +
     "background:#f5a623;color:#1a1a1a;font:600 13px system-ui,sans-serif;box-shadow:0 4px 12px #0006;cursor:pointer";
-  el.onclick = () => el.remove();
+  el.onclick = () => {
+    el.remove();
+    api.settings();
+  };
   document.body.appendChild(el);
   return el;
 }
@@ -161,7 +172,10 @@ function banner(text: string) {
 try {
   window.solstice = api;
   const el = banner(`Solstice ${VERSION}`);
-  const fail = (why: string) => (el.textContent += ` · ${why}`);
+  const fail = (why: string) => {
+    status = why;
+    el.textContent += ` · ${why}`;
+  };
   api.ready = new Promise<void>((resolve, reject) => {
     const hookTimeout = setTimeout(() => reject(new Error("hook failed")), 10000);
     // Pushing a fake chunk makes rspack's runtime call our callback with its real require function.
@@ -198,6 +212,7 @@ try {
           }
         });
         if (missing.length) return fail(`missing: ${missing.join(", ")}`);
+        status = "ready";
         el.textContent += " · ready";
         setTimeout(() => el.remove(), 4000);
       },
@@ -205,6 +220,27 @@ try {
     );
 } catch (e) {
   console.error("[solstice]", e);
+}
+
+// Separate guards: a bad user file or hotkey setup must not take down the API above.
+try {
+  loadUserFiles();
+} catch (e) {
+  console.error("[solstice] user files", e);
+}
+try {
+  document.addEventListener("keydown", (e) => {
+    if (!e.altKey || !e.shiftKey || e.ctrlKey) return;
+    if (e.code === "KeyS") {
+      e.preventDefault();
+      api.settings();
+    } else if (e.code === "KeyR") {
+      e.preventDefault();
+      location.reload();
+    }
+  });
+} catch (e) {
+  console.error("[solstice] hotkeys", e);
 }
 
 export {};

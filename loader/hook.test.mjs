@@ -20,14 +20,19 @@ const platform = {
   getRegistry: () => ({ resolve: (t) => { if (!services.has(t)) throw new Error("unknown token"); return services.get(t); } }),
 };
 const main = { "__reactContainer$test": { memoizedProps: {}, child: { memoizedProps: { value: platform } } } };
-const el = () => ({ style: {}, setAttribute() {}, appendChild() {}, textContent: "" });
+const el = (tag) => ({ tag, style: {}, setAttribute() {}, appendChild() {}, textContent: "" });
+const injected = [];
+const store = { "solstice.disabled": JSON.stringify(["off.js"]) };
 const banners = [];
 const ctx = {
   __webpack_modules__: modules,
+  solsticeFiles: ["a.css", "b.js", "off.js"],
+  localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = v) },
   setTimeout, clearTimeout, setInterval, clearInterval, Date, console, Symbol, Promise, Object, Function, Array, RegExp,
   document: {
-    head: el(),
-    body: { appendChild: (e) => banners.push(e), children: [] },
+    head: { appendChild: (e) => injected.push(e.href) },
+    body: { appendChild: (e) => (e.tag === "script" ? injected.push(e.src) : banners.push(e)), children: [] },
+    addEventListener() {},
     getElementById: (id) => (id === "main" ? main : null),
     createElement: el,
     getElementsByTagName: () => [],
@@ -41,6 +46,7 @@ vm.runInContext(readFileSync(loaderFile, "utf8"), ctx);
 assert.equal(ctx.solstice.require?.m, modules, "hook did not receive rspack's require");
 assert.deepEqual(ctx.solstice.require(55131), { ok: true });
 assert.deepEqual(ctx.solstice.findSource(/ok: true/), ["55131"]);
+assert.deepEqual(injected.filter((u) => u?.startsWith("/solstice-ext/")), ["/solstice-ext/a.css", "/solstice-ext/b.js"], "enabled user files, in order; off.js skipped");
 
 await ctx.solstice.ready;
 assert.equal(ctx.solstice.platform, platform);

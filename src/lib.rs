@@ -176,7 +176,7 @@ fn replace(tmp: &Path, spa: &Path) -> Res<()> {
     })
 }
 
-/// Copy `src` to `dst` untouched except index.html (tags added after Spotify's runtime) plus the loader and user files.
+/// Copy `src` to `dst` untouched except index.html (loader tag added after Spotify's runtime) plus the loader and user files.
 fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
     let mut zin = ZipArchive::new(File::open(src)?)?;
     let mut html = String::new();
@@ -185,15 +185,11 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
         return Err("index.html has no xpui-snapshot.js script tag; this Spotify version isn't supported yet".into());
     }
     let (user, skipped) = user_files(ext)?;
-    let mut tags = TAG.to_string();
-    for (name, _) in &user {
-        tags += &if name.ends_with(".css") {
-            format!(r#"<link rel="stylesheet" href="/solstice-ext/{name}">"#)
-        } else {
-            format!(r#"<script defer="defer" src="/solstice-ext/{name}"></script>"#)
-        };
-    }
-    let html = html.replacen(ANCHOR, &format!("{ANCHOR}{tags}"), 1);
+    let html = html.replacen(ANCHOR, &format!("{ANCHOR}{TAG}"), 1);
+    // The loader injects user files itself, so the in-app settings can switch each one off.
+    // Names are already restricted to [A-Za-z0-9._-], so they are safe inside a JS string.
+    let names: Vec<String> = user.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    let manifest = format!("window.solsticeFiles=[{}];\n", names.join(","));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let mut zout = ZipWriter::new(File::create(dst)?);
@@ -207,6 +203,7 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
         }
     }
     zout.start_file(MARKER, opts)?;
+    zout.write_all(manifest.as_bytes())?;
     zout.write_all(LOADER.as_bytes())?;
     for (name, bytes) in &user {
         zout.start_file(format!("solstice-ext/{name}"), opts)?;
@@ -288,9 +285,9 @@ mod tests {
         assert_eq!(watch_tick(&spa, &ext).unwrap(), Some(vec![]), "extension change must re-apply");
         let entries = read_all(&spa);
         let html = String::from_utf8_lossy(&entries[1].1).into_owned();
-        assert_eq!(html, format!(
-            r#"<body>{ANCHOR}{TAG}<link rel="stylesheet" href="/solstice-ext/a.css"><script defer="defer" src="/solstice-ext/b.js"></script></body>"#
-        ));
+        assert_eq!(html, format!("<body>{ANCHOR}{TAG}</body>"));
+        let loader = String::from_utf8_lossy(&entries[2].1).into_owned();
+        assert!(loader.starts_with("window.solsticeFiles=[\"a.css\",\"b.js\"];\n"), "{loader:.60}");
         let names: Vec<_> = entries.iter().map(|e| e.0.as_str()).collect();
         assert_eq!(names, ["a.js", "index.html", MARKER, "solstice-ext/a.css", "solstice-ext/b.js"]);
 
