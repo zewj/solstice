@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::process::{exit, Command, Stdio};
 
 const USAGE: &str = "usage: solstice <install|uninstall|apply|restore|status> [--spa <path to xpui.spa>]
+       solstice <play|pause|toggle|next|prev|now>
   install    copy Solstice to %LOCALAPPDATA%\\solstice, patch Spotify, re-patch after every Spotify update
   uninstall  stop re-patching and restore Spotify
   apply      patch Spotify once (restart Spotify to see it)
   restore    put Spotify's original files back (once installed, the watcher re-patches: use uninstall)
   status     show whether Spotify is patched
+  play, pause, toggle, next, prev   control the running Spotify (needs install)
+  now        print the current track as \"Artist - Title\"
 
 Themes and extensions: put *.css and *.js files in %APPDATA%\\solstice\\extensions.
 After install they are picked up automatically; restart Spotify to see changes.";
@@ -18,6 +21,12 @@ const WATCH_EXE: &str = "solstice-watch.exe";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(verb) = args.first().filter(|a| a.as_str() == "now" || solstice::bridge::VERBS.contains(&a.as_str())) {
+        if let Err(e) = solstice::bridge::cli(verb) {
+            fail(&format!("solstice: {e}"));
+        }
+        return;
+    }
     let spa = match args.iter().position(|a| a == "--spa") {
         Some(i) => match args.get(i + 1) {
             Some(p) => Ok(PathBuf::from(p)),

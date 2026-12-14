@@ -25,6 +25,26 @@ Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`.
 
 Logs: `%LOCALAPPDATA%\solstice\watch.log`.
 
+## Outside Spotify (after `install`)
+
+The watcher also runs a small bridge on `127.0.0.1` that the patched Spotify connects to. It works while Spotify is minimized or in the background.
+
+**Global hotkeys:** edit `%APPDATA%\solstice\hotkeys.txt`, which is created on first run. Saved changes apply within 10 seconds.
+
+| Default | Action |
+|---|---|
+| **Ctrl+Alt+Space** | play / pause |
+| **Ctrl+Alt+Right** | next track |
+| **Ctrl+Alt+Left** | previous track |
+
+Lines look like `ctrl+shift+f9 = next`. The actions are `play`, `pause`, `toggle`, `next` and `prev`. The modifiers are `ctrl`, `alt`, `shift` and `win`, and each line needs at least one. The keys are `a`–`z`, `0`–`9`, `f1`–`f24`, the arrows, `space`, `home`, `end`, `pageup`, `pagedown`, `insert` and `delete`. Ctrl+Alt+letter is best avoided because it is AltGr on many keyboard layouts. A key another app already holds is skipped and noted in `watch.log`. While the watcher runs, a global hotkey belongs to Solstice in every app. Some editors use Ctrl+Alt+Left/Right for navigation, so remap these defaults if that bites. The media keys keep working as before.
+
+**Terminal:** `solstice play|pause|toggle|next|prev`. `solstice now` prints the current track as `Artist - Title`.
+
+**OBS / stream overlay:** Spotify's current track is kept in `%LOCALAPPDATA%\solstice\nowplaying.txt` (`Artist - Title`, for a Text source with "Read from file") and `nowplaying.json` (`title`, `artist`, `album`, `cover` image URL, `uri`, `playing`).
+
+Security: the bridge listens on 127.0.0.1 only. Every request must carry the token from `%LOCALAPPDATA%\solstice\bridge.json`, and requests from any web origin except Spotify's own page are refused. The bridge only queues those five player actions and runs nothing. The port and token stay the same across restarts. If the port is taken, the bridge moves to a new one and Spotify needs one restart to pick it up.
+
 ## Examples (in `examples/`)
 
 - `solstice-theme.css`: warm near-black with amber in place of Spotify green.
@@ -60,6 +80,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `duplicate-finder.js` | Duplicate finder: the same song twice in a playlist or Liked Songs (same track, or same title and |
 | `dynamic-accent.js` | Dynamic accent: Spotify's accent color follows the current album art, lightened until text passes 4.5:1. |
 | `eq-presets.js` | EQ presets on Spotify's own 6-band equalizer, remembered per audio output device. |
+| `floating-lyrics.js` | Floating lyrics: an always-on-top window with the current lyric line big and the next one dimmed (uses lyrics.js). |
 | `focus-mode.js` | Focus mode: Pomodoro that plays one playlist while you work and another on breaks. |
 | `folders-plus.js` | Folders plus: makes a playlist folder and moves playlists into it by rule (name contains..., or made by me). |
 | `fullscreen-now-playing.js` | Fullscreen now playing: large cover, title, artist and progress, filling the screen Spotify is on. |
@@ -78,6 +99,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `lyrics.js` | Lyrics: synced lyrics from LRCLIB for the current track, the current line highlighted and kept in view. |
 | `mono-audio.js` | Mono Audio: switch Spotify's own mono downmix on or off. |
 | `never-played.js` | Never played: removes tracks you've played before (per the History plugin) from Up next. |
+| `new-release-tracker.js` | New releases: albums, singles and EPs from the artists you follow, released in the last N days, newest first. |
 | `play-counts.js` | Play counts: how often you've played what's on now, from the local play history (history.js). |
 | `playback-rules.js` | Playback rules: per playlist or album, a crossfade length or forced gapless (crossfade and Automix off); your own settings come back elsewhere. |
 | `playback-speed.js` | Playback Speed: play at 0.5x to 2x. |
@@ -93,6 +115,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `random-album.js` | Random album: play a random saved album, preferring ones you haven't played (from history.js and from |
 | `resume-position.js` | Resume Position: remembers where you were in tracks and episodes over 10 minutes and offers to jump back |
 | `romanize.js` | Romanize: romaji for Japanese kana and Revised Romanization for Korean under each lyric line. |
+| `sample-finder.js` | Sample finder: looks up the playing track on WhoSampled (its samples, covers and remixes) in your browser. |
 | `seasonal-themes.js` | Seasonal themes: Spotify's accent color changes with the season and a few holidays. |
 | `share-card.js` | Share card: draws a 1080x1080 image of the current track (cover, title, artist, colors from the cover). |
 | `sidebar-customizer.js` | Sidebar customizer: hide and reorder Your Library's filter chips, and hide top-bar buttons. |

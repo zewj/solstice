@@ -43,7 +43,7 @@
 34. 🟡 Karaoke Mode: `karaoke.js` (line by line; LRCLIB has no word timing)
 35. ✅ Lyrics Search: `lyrics-search.js`
 36. ✅ Lyrics Editor/Sync Tool: `lyrics-sync-tool.js`
-37. 🔧 Floating Lyrics Window: `floating-lyrics.js` (Picture-in-Picture window, the way Spotify's own mini player works)
+37. ✅ Floating Lyrics Window: `floating-lyrics.js` (Picture-in-Picture window, the way Spotify's own mini player works; opens from the palette, needs the Lyrics plugin)
 
 ## Visuals & UI
 38. ✅ Theme Engine: `theme-editor.js`
@@ -75,10 +75,10 @@
 ## Discovery
 61. ✅ Similar Songs Button: `similar-songs.js`
 62. ✅ Hidden Gems: `hidden-gems.js`
-63. 🔧 New Release Tracker: `new-release-tracker.js`
+63. ✅ New Release Tracker: `new-release-tracker.js`
 64. ✅ Label Explorer: `label-explorer.js`
 65. ✅ Credits Browser: `credits-browser.js`
-66. 🔧 Sample Finder: `sample-finder.js` (opens WhoSampled search)
+66. ✅ Sample Finder: `sample-finder.js` (opens WhoSampled search in your default browser)
 67. ✅ Decade/Era Radio: `decade-radio.js`
 68. ✅ Never Played Filter: `never-played.js`
 69. ✅ Daily Random Album: `random-album.js`
@@ -91,18 +91,18 @@
 74. ✅ Share Card Generator: `share-card.js`
 75. ❌ Friend Activity+: not found in what the client exposes
 76. ✅ Song Link Converter: `song-link.js`
-77. 🔧 OBS/Stream Overlay: local bridge (now-playing file)
+77. ✅ OBS/Stream Overlay: local bridge in `solstice-watch.exe` (`nowplaying.txt` and `nowplaying.json` in `%LOCALAPPDATA%\solstice`)
 78. ✅ Webhooks: `webhooks.js`
 79. 🟡 Home Assistant Integration: `home-assistant.js` (https address only)
 80. ❌ Twitch Song Requests: needs a Twitch app and key
 
 ## Productivity & control
-81. 🔧 Global Hotkeys: local bridge
+81. ✅ Global Hotkeys: local bridge in `solstice-watch.exe` (`%APPDATA%\solstice\hotkeys.txt`)
 82. ✅ Command Palette: built into Solstice (Alt+Shift+K)
 83. ✅ Vim Keybinds: `vim-keys.js`
 84. ✅ Focus Mode: `focus-mode.js`
 85. ✅ Alarm Clock: `alarm-clock.js`
-86. 🔧 CLI/API Bridge: local bridge
+86. ✅ CLI/API Bridge: `solstice play|pause|toggle|next|prev|now`
 87. ❌ Media Key Fixes: Windows already routes media keys to Spotify; nothing to fix on this machine
 88. ❌ Tray Controls: Spotify has its own tray icon; would need a separate tray app
 

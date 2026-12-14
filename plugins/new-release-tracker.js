@@ -4,7 +4,8 @@
   await solstice.ready;
   const NAME = "New releases";
   const toast = (t) => solstice.ui.toast(`${NAME}: ${t}`);
-  const oops = (what, raw) => Object.assign(new Error(what), { what, raw });
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const oops = (what, raw) =>Object.assign(new Error(what), { what, raw });
   const store = solstice.storage("new-release-tracker");
   const DAY = 864e5;
   const TTL = 12 * 3600e3; // per-artist cache lifetime
@@ -218,8 +219,8 @@
           if (!res) return (status.textContent = "You don't follow any artists yet. Follow some and their new releases show up here.");
           const skipped = res.failed ? ` ${res.failed} couldn't be read and were skipped.` : "";
           status.textContent = res.items.length
-            ? `${res.items.length} releases from ${res.artists} artists in the last ${n} days.${skipped}`
-            : `Nothing new from your ${res.artists} artists in the last ${n} days. Try a longer range.${skipped}`;
+            ? `${plural(res.items.length, "release")} from ${plural(res.artists, "artist")} in the last ${plural(n, "day")}.${skipped}`
+            : `Nothing new from your ${plural(res.artists, "artist")} in the last ${plural(n, "day")}. Try a longer range.${skipped}`;
           list.replaceChildren(...res.items.map((r) => row(r, close)));
         } catch (e) {
           console.warn(`[${NAME}]`, e?.what ?? "", e?.raw ?? e);

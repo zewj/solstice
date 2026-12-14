@@ -293,4 +293,71 @@ try {
   console.error("[solstice] hotkeys", e);
 }
 
+/**
+ * Local bridge (solstice-watch.exe): global hotkeys and `solstice next` arrive through a long poll, and now-playing
+ * goes back for OBS. Port and token are written into this file by the patcher.
+ */
+function startBridge(bridge: { port: number; token: string }) {
+  const base = `http://127.0.0.1:${bridge.port}`;
+  const headers = { "X-Solstice-Token": bridge.token };
+  const p = api.player;
+  const run: Record<string, () => unknown> = {
+    play: p.resume,
+    pause: p.pause,
+    toggle: () => (p.state()?.isPaused ? p.resume() : p.pause()),
+    next: p.next,
+    prev: p.previous,
+  };
+  let sent = "";
+  const report = () => {
+    try {
+      const s = p.state();
+      const it = s?.item;
+      const img = it?.images?.find((i: any) => i.label === "large") ?? it?.images?.[0];
+      const body = new URLSearchParams({
+        title: it?.name ?? "",
+        artist: (it?.artists ?? []).map((a: any) => a.name).join(", "),
+        album: it?.album?.name ?? "",
+        cover: String(img?.url ?? "").replace(/^spotify:image:/, "https://i.scdn.co/image/"),
+        uri: it?.uri ?? "",
+        playing: String(!!it && !s.isPaused),
+      }).toString();
+      if (body === sent) return;
+      sent = body;
+      // A failed post (network or HTTP error) is retried by the next report.
+      const retry = () => sent === body && (sent = "");
+      fetch(`${base}/nowplaying`, { method: "POST", headers, body }).then((r) => r.ok || retry(), retry);
+    } catch (e) {
+      console.error("[solstice] bridge now-playing", e);
+    }
+  };
+  try {
+    p.api.getEvents().addListener("update", report);
+  } catch {
+    p.onChange(report); // event API moved: fall back to polling
+  }
+  (async () => {
+    for (;;) {
+      report(); // also catches changes missed while the window was hidden, and refills a restarted watcher
+      try {
+        const r = await fetch(`${base}/events`, { headers });
+        if (!r.ok) throw new Error(`bridge answered ${r.status}`);
+        for (const verb of await r.json()) {
+          try {
+            await run[verb]?.();
+          } catch (e) {
+            console.error("[solstice] bridge command", verb, e);
+          }
+        }
+      } catch {
+        sent = ""; // a restarted watcher has no track yet: post it again once it's back
+        await new Promise((r) => setTimeout(r, 5000)); // watcher not running: retry slowly
+      }
+    }
+  })();
+}
+
+const bridge = (window as any).solsticeBridge;
+if (bridge) api.ready.then(() => startBridge(bridge)).catch((e) => console.error("[solstice] bridge", e));
+
 export {};

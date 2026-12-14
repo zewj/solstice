@@ -7,6 +7,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub type Res<T> = Result<T, Box<dyn Error>>;
 
+pub mod bridge;
+
 const LOADER: &str = include_str!("../dist/solstice.js");
 const MARKER: &str = "solstice.js";
 const ANCHOR: &str = r#"<script defer="defer" src="/xpui-snapshot.js"></script>"#;
@@ -54,6 +56,12 @@ fn patch_lock(spa: &Path) -> Res<File> {
 
 /// Returns the names of user files that were skipped because of unsafe names.
 pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
+    // Without a bridge config Spotify still gets patched; only the hotkeys/CLI/OBS bridge is missing.
+    apply_with(spa, ext, &bridge::load_or_create().map(|c| bridge::page_line(&c)).unwrap_or_default())
+}
+
+/// `bridge_line` is `bridge::page_line` (or empty), written into solstice.js.
+fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let _lock = patch_lock(spa)?;
     let bak = backup_of(spa);
     if !is_patched(spa)? {
@@ -63,7 +71,7 @@ pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
         return Err(format!("{} is patched but {} is missing; reinstall Spotify", spa.display(), bak.display()).into());
     }
     let tmp = spa.with_extension("spa.solstice-tmp");
-    let skipped = match patch(&bak, &tmp, ext) {
+    let skipped = match patch(&bak, &tmp, ext, bridge_line) {
         Ok(skipped) => skipped,
         Err(e) => {
             let _ = fs::remove_file(&tmp);
@@ -117,6 +125,14 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         .open(home.join("watch.lock"))
         .map_err(|_| "another watcher is already running")?;
     let _ = fs::write(home.join("watch.pid"), std::process::id().to_string());
+    let hotkeys = ext.parent().unwrap_or(ext).join("hotkeys.txt");
+    let bridge_line = match bridge::start(hotkeys) {
+        Ok(cfg) => bridge::page_line(&cfg),
+        Err(e) => {
+            log(&home, &format!("bridge not started: {e}"));
+            String::new()
+        }
+    };
     let mut last_error = String::new();
     // After a failure, wait for the spa or the extensions to change instead of rewriting 12 MB every 10 s.
     let mut failed_on = None;
@@ -126,7 +142,7 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         if failed_on == Some(inputs) {
             continue;
         }
-        let result = watch_tick(spa, ext);
+        let result = watch_tick(spa, ext, &bridge_line);
         failed_on = result.is_err().then_some(inputs);
         match result {
             Ok(Some(skipped)) => {
@@ -147,7 +163,7 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
 }
 
 /// `Some(skipped files)` when it re-applied, `None` when nothing needed doing.
-fn watch_tick(spa: &Path, ext: &Path) -> Res<Option<Vec<String>>> {
+fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Option<Vec<String>>> {
     if !spa.exists() {
         return Ok(None);
     }
@@ -157,10 +173,17 @@ fn watch_tick(spa: &Path, ext: &Path) -> Res<Option<Vec<String>>> {
         return Ok(None);
     }
     // Compare contents, not times: copying a file over another keeps the old modification time.
-    if is_patched(spa)? && bundled_files(spa)? == user_files(ext)?.0 {
+    // The bridge line too: a new port or token only reaches the page through a re-patch.
+    if is_patched(spa)? && bundled_files(spa)? == user_files(ext)?.0 && manifest(spa)?.contains(bridge_line) {
         return Ok(None);
     }
-    apply(spa, ext).map(Some)
+    apply_with(spa, ext, bridge_line).map(Some)
+}
+
+fn manifest(spa: &Path) -> Res<String> {
+    let mut s = String::new();
+    ZipArchive::new(File::open(spa)?)?.by_name(MARKER)?.read_to_string(&mut s)?;
+    Ok(s)
 }
 
 /// The user files currently inside the spa, in the same shape as `user_files`.
@@ -223,7 +246,7 @@ fn replace(tmp: &Path, spa: &Path) -> Res<()> {
 }
 
 /// Copy `src` to `dst` untouched except index.html (loader tag added after Spotify's runtime) plus the loader and user files.
-fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
+fn patch(src: &Path, dst: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let mut zin = ZipArchive::new(File::open(src)?)?;
     let mut html = String::new();
     zin.by_name("index.html")?.read_to_string(&mut html)?;
@@ -249,6 +272,7 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
         gql.extend(gql_ops(&js).into_iter().map(|(n, kind, hash)| format!("\"{n}\":[\"{kind}\",\"{hash}\"]")));
     }
     manifest += &format!("window.solsticeGql={{{}}};\n", gql.join(","));
+    manifest += bridge_line;
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let mut zout = ZipWriter::new(File::create(dst)?);
@@ -298,6 +322,8 @@ fn gql_ops(js: &[u8]) -> Vec<(String, &'static str, String)> {
 mod tests {
     use super::*;
 
+    const BR: &str = "window.solsticeBridge={port:1,token:\"t\"};\n";
+
     fn read_all(p: &Path) -> Vec<(String, Vec<u8>)> {
         let mut z = ZipArchive::new(File::open(p).unwrap()).unwrap();
         (0..z.len())
@@ -343,14 +369,14 @@ mod tests {
         };
         let age = |p: &Path| set_age(p, 60);
 
-        apply(&spa, &ext).unwrap();
+        apply_with(&spa, &ext, BR).unwrap();
         let once = fs::read(&spa).unwrap();
         let entries = read_all(&spa);
         assert_eq!(entries[0], ("a.js".into(), b"console.log(1)".to_vec()));
         assert_eq!(String::from_utf8_lossy(&entries[1].1), format!("<body>{ANCHOR}{TAG}</body>"));
         assert_eq!(entries[2].0, MARKER);
 
-        apply(&spa, &ext).unwrap();
+        apply_with(&spa, &ext, BR).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), once, "second apply must not stack");
 
         restore(&spa).unwrap();
@@ -358,20 +384,25 @@ mod tests {
         restore(&spa).unwrap(); // no-op when not patched
 
         // Watcher: a just-written spa is left alone, an older unpatched one gets patched once.
-        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "must wait for a fresh write to settle");
+        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "must wait for a fresh write to settle");
         age(&spa);
-        assert_eq!(watch_tick(&spa, &ext).unwrap(), Some(vec![]));
+        assert_eq!(watch_tick(&spa, &ext, BR).unwrap(), Some(vec![]));
         assert!(is_patched(&spa).unwrap());
         age(&spa);
-        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "already patched");
-        assert!(watch_tick(&dir.join("missing.spa"), &ext).unwrap().is_none());
+        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "already patched");
+        assert!(manifest(&spa).unwrap().contains(BR));
+        let br2 = "window.solsticeBridge={port:2,token:\"u\"};\n";
+        assert!(watch_tick(&spa, &ext, br2).unwrap().is_some(), "a new bridge port or token must re-patch");
+        assert!(manifest(&spa).unwrap().contains(br2) && !manifest(&spa).unwrap().contains(BR));
+        age(&spa);
+        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR).unwrap().is_none());
 
         // User files: loaded after the loader, in name order; a change triggers a re-apply.
         fs::create_dir_all(&ext).unwrap();
         fs::write(ext.join("b.js"), "1").unwrap();
         fs::write(ext.join("a.css"), "body{}").unwrap();
         fs::write(ext.join("notes.txt"), "ignored").unwrap();
-        assert_eq!(watch_tick(&spa, &ext).unwrap(), Some(vec![]), "extension change must re-apply");
+        assert_eq!(watch_tick(&spa, &ext, BR).unwrap(), Some(vec![]), "extension change must re-apply");
         let entries = read_all(&spa);
         let html = String::from_utf8_lossy(&entries[1].1).into_owned();
         assert_eq!(html, format!("<body>{ANCHOR}{TAG}</body>"));
@@ -381,18 +412,18 @@ mod tests {
         assert_eq!(names, ["a.js", "index.html", MARKER, "solstice-ext/a.css", "solstice-ext/b.js"]);
 
         fs::write(ext.join("bad name.js"), "").unwrap();
-        assert_eq!(apply(&spa, &ext).unwrap(), ["bad name.js"], "unsafe names are skipped, not fatal");
+        assert_eq!(apply_with(&spa, &ext, BR).unwrap(), ["bad name.js"], "unsafe names are skipped, not fatal");
         assert!(!read_all(&spa).iter().any(|e| e.0.contains("bad")));
         for f in ["a.css", "bad name.js", "notes.txt", ""] {
             set_age(&ext.join(f), 120);
         }
         set_age(&ext.join("b.js"), -3600);
         age(&spa);
-        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "future timestamps must not loop");
+        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "future timestamps must not loop");
         fs::write(ext.join("a.css"), "body{color:red}").unwrap();
         set_age(&ext.join("a.css"), 3600); // copied-over file keeping an old time
         set_age(&ext.join(""), 3600);
-        assert!(watch_tick(&spa, &ext).unwrap().is_some(), "new content must re-apply even with an old mtime");
+        assert!(watch_tick(&spa, &ext, BR).unwrap().is_some(), "new content must re-apply even with an old mtime");
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
 
