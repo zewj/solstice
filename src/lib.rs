@@ -61,11 +61,25 @@ pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
     apply_with(spa, ext, &bridge::load_or_create().map(|c| bridge::page_line(&c)).unwrap_or_default())
 }
 
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(p: &Path) -> Stamp {
+    fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))).ok()
+}
+
+fn replace_if_unchanged(tmp: &Path, spa: &Path, before: Stamp) -> Res<()> {
+    // Spotify's updater wrote a new spa meanwhile: don't bury it under a patch of the old one; the watcher retries.
+    if stamp(spa) != before {
+        let _ = fs::remove_file(tmp);
+        return Err(format!("{} changed while patching (Spotify updating?); try again", spa.display()).into());
+    }
+    replace(tmp, spa)
+}
+
 /// `bridge_line` is `bridge::page_line` (or empty), written into solstice.js.
 fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let _lock = patch_lock(spa)?;
     let bak = backup_of(spa);
-    let stamp = |p: &Path| fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))).ok();
     let before = stamp(spa);
     if !is_patched(spa)? {
         // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
@@ -84,12 +98,7 @@ fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
             return Err(e);
         }
     };
-    // Spotify's updater wrote a new spa meanwhile: don't bury it under a patch of the old one; the watcher retries.
-    if stamp(spa) != before {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("{} changed while patching (Spotify updating?); try again", spa.display()).into());
-    }
-    replace(&tmp, spa)?;
+    replace_if_unchanged(&tmp, spa, before)?;
     println!("patched {} (restart Spotify to load Solstice)", spa.display());
     for name in &skipped {
         eprintln!("skipped {name}: rename it using only letters, digits, '.', '_' and '-'");
@@ -433,6 +442,19 @@ mod tests {
         fs::write(&spa, vec![0u8; len]).unwrap();
         File::options().write(true).open(&spa).unwrap().set_modified(mtime).unwrap();
         assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_replace_if_unchanged_aborts_when_spa_changed() {
+        let (dir, spa) = fake_spa("changed");
+        let before = stamp(&spa);
+        let tmp = dir.join("xpui.spa.solstice-tmp");
+        fs::write(&tmp, b"patched").unwrap();
+        fs::write(&spa, b"spotify update, different length").unwrap();
+        assert!(replace_if_unchanged(&tmp, &spa, before).is_err());
+        assert!(!tmp.exists(), "tmp removed");
+        assert_eq!(fs::read(&spa).unwrap(), b"spotify update, different length", "update kept");
         fs::remove_dir_all(&dir).unwrap();
     }
 

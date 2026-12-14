@@ -7,6 +7,8 @@
   const STEP = 0.05;
   const clamp = (v) => Math.min(1, Math.max(0, v));
   let lastUri = null;
+  let chain = Promise.resolve(); // one apply at a time: a fast skip must not read the volume mid-set
+  const queue = (uri) => (chain = chain.then(() => apply(uri)).catch((e) => console.warn("[volume-per-track]", e)));
 
   // "base" is your normal volume, kept while an offset track plays so it can be put back. Stored, so a reload doesn't lose it.
   async function apply(uri) {
@@ -22,16 +24,24 @@
     if (base != null) base = clamp(base + now - store.get("applied", now));
     else base = now;
     const vol = clamp(base + off);
-    await solstice.playback.setVolume(vol); // stored only once it took, so a failed set can't shift your normal
-    if (off) store.set("base", base), store.set("applied", vol);
-    else store.remove("base"), store.remove("applied");
+    // Stored first (a full storage must not leave an offset nobody undoes); put back if the volume didn't take,
+    // so a failed set can't shift your normal by the offset.
+    const prev = { base: store.get("base", null), applied: store.get("applied", null) };
+    const put = (b, a) => (b == null ? (store.remove("base"), store.remove("applied")) : (store.set("base", b), store.set("applied", a)));
+    put(off ? base : null, vol);
+    try {
+      await solstice.playback.setVolume(vol);
+    } catch (e) {
+      put(prev.base, prev.applied);
+      throw e;
+    }
   }
 
   solstice.player.onChange((s) => {
     const uri = s?.item?.uri;
     if (!uri || uri === lastUri) return;
     lastUri = uri;
-    apply(uri).catch((e) => console.warn("[volume-per-track]", e));
+    queue(uri);
   });
 
   function adjust(delta) {
@@ -43,7 +53,7 @@
     else delete offsets[uri];
     store.set("offsets", offsets);
     toast(off ? `this track plays ${off > 0 ? "+" : ""}${Math.round(off * 100)}%` : "this track plays at your normal volume");
-    return apply(uri);
+    return queue(uri);
   }
 
   solstice.commands.register({ id: "volume-per-track.up", title: "Volume per Track: louder for this track", run: () => adjust(STEP) });

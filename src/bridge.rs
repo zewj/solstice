@@ -704,6 +704,28 @@ mod tests {
     }
 
     #[test]
+    fn test_wait_events_orphaned_poll_does_not_refresh_page_alive() {
+        let b = new_bridge(cfg(), std::env::temp_dir());
+        let b1 = b.clone();
+        let poll = std::thread::spawn(move || b1.wait_events());
+        while b.state.lock().unwrap().poll_gen < 1 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The poll arrived long ago (Spotify closed since); something queued wakes it.
+        let old = Instant::now().checked_sub(PAGE_ALIVE + Duration::from_secs(1));
+        {
+            let mut st = b.state.lock().unwrap();
+            st.last_poll = old;
+            st.queue.push_back((Instant::now(), "next"));
+        }
+        b.wake.notify_all();
+        assert_eq!(poll.join().unwrap(), "[\"next\"]");
+        let st = b.state.lock().unwrap();
+        assert_eq!(st.last_poll, old, "waking must not count as a new poll");
+        assert!(!page_alive(&st));
+    }
+
+    #[test]
     fn test_now_playing_goes_stale() {
         let out = std::env::temp_dir().join(format!("solstice-stale-{}", std::process::id()));
         let b = new_bridge(cfg(), out.clone());
