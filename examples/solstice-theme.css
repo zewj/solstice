@@ -1,0 +1,32 @@
+/* Solstice theme: warm near-black with an amber accent in place of Spotify green.
+   Same selectors as Spotify's own theme; loaded after it, so these values win. */
+.encore-dark-theme,
+.encore-dark-theme .encore-base-set {
+  --background-base: #14110f;
+  --background-highlight: #221d19;
+  --background-press: #0a0807;
+  --background-elevated-base: #221d19;
+  --background-elevated-highlight: #2d2620;
+  --background-elevated-press: #1a1613;
+  --text-base: #f5efe6;
+  --text-subdued: #b8ab9b;
+  --text-bright-accent: #f5a623;
+  --text-positive: #f5a623;
+  --essential-subdued: #7d7266;
+  --essential-bright-accent: #f5a623;
+  --essential-positive: #f5a623;
+  --decorative-subdued: #2e2721;
+}
+
+/* Filled accent surfaces: the big play button, toggles, progress fill. */
+.encore-dark-theme .encore-bright-accent-set {
+  --background-base: #f5a623;
+  --background-highlight: #ffb84a;
+  --background-press: #d98e12;
+  --background-elevated-base: #ffb84a;
+  --background-elevated-highlight: #ffb84a;
+  --background-elevated-press: #d98e12;
+  --background-tinted-base: #f5a623;
+  --background-tinted-highlight: #f5a623;
+  --background-tinted-press: #f5a623;
+}

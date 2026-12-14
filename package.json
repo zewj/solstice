@@ -1,0 +1,10 @@
+{
+  "name": "solstice-loader",
+  "private": true,
+  "scripts": {
+    "build": "esbuild loader/solstice.ts --bundle --format=iife --target=chrome120 --minify --outfile=dist/solstice.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

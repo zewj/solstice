@@ -1,0 +1,53 @@
+// Headless check: run Spotify's real rspack runtime from xpui.spa, then our loader, and confirm the hook gets require.
+// usage: node loader/hook.test.mjs <xpui-snapshot.js> dist/solstice.js
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert";
+
+const [runtimeFile, loaderFile] = process.argv.slice(2);
+const tokens = {};
+const modules = { 55131(m) { m.exports = { ok: true }; } };
+// One small token module per core service, shaped like Spotify's: let r=(0,i(62359).u)("PlayerAPI")
+for (const [i, name] of ["PlayerAPI", "PlaybackAPI", "LibraryAPI", "PlaylistAPI"].entries()) {
+  tokens[name] = Symbol(name);
+  // Plain (unbound) functions, so their source text stays readable like Spotify's factories.
+  modules[100 + i] = new Function("m", `/* (0,i(62359).u)("${name}") */ m.exports = { X: globalThis.testTokens["${name}"] };`);
+}
+globalThis.testTokens = tokens;
+const services = new Map(Object.entries(tokens).map(([n, t]) => [t, { name: n }]));
+const platform = {
+  getSettingsAPI() {},
+  getRegistry: () => ({ resolve: (t) => { if (!services.has(t)) throw new Error("unknown token"); return services.get(t); } }),
+};
+const main = { "__reactContainer$test": { memoizedProps: {}, child: { memoizedProps: { value: platform } } } };
+const el = () => ({ style: {}, setAttribute() {}, appendChild() {}, textContent: "" });
+const banners = [];
+const ctx = {
+  __webpack_modules__: modules,
+  setTimeout, clearTimeout, setInterval, clearInterval, Date, console, Symbol, Promise, Object, Function, Array, RegExp,
+  document: {
+    head: el(),
+    body: { appendChild: (e) => banners.push(e), children: [] },
+    getElementById: (id) => (id === "main" ? main : null),
+    createElement: el,
+    getElementsByTagName: () => [],
+  },
+};
+ctx.self = ctx.window = ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(readFileSync(runtimeFile, "utf8"), ctx);
+vm.runInContext(readFileSync(loaderFile, "utf8"), ctx);
+
+assert.equal(ctx.solstice.require?.m, modules, "hook did not receive rspack's require");
+assert.deepEqual(ctx.solstice.require(55131), { ok: true });
+assert.deepEqual(ctx.solstice.findSource(/ok: true/), ["55131"]);
+
+await ctx.solstice.ready;
+assert.equal(ctx.solstice.platform, platform);
+assert.equal(ctx.solstice.service("PlayerAPI").name, "PlayerAPI");
+assert.equal(ctx.solstice.library.name, "LibraryAPI");
+assert.throws(() => ctx.solstice.service("NopeAPI"), /no service named NopeAPI/);
+await new Promise((r) => setTimeout(r, 2200)); // banner's service check runs 2 s after ready
+assert.match(banners[0].textContent, /· ready$/);
+console.log("loader ok:", banners[0].textContent);
+process.exit(0);

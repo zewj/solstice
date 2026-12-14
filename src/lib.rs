@@ -1,0 +1,310 @@
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+pub type Res<T> = Result<T, Box<dyn Error>>;
+
+const LOADER: &str = include_str!("../dist/solstice.js");
+const MARKER: &str = "solstice.js";
+const ANCHOR: &str = r#"<script defer="defer" src="/xpui-snapshot.js"></script>"#;
+const TAG: &str = r#"<script defer="defer" src="/solstice.js"></script>"#;
+
+fn env_dir(var: &str) -> Res<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os(var).ok_or(format!("{var} is not set"))?))
+}
+
+pub fn default_spa() -> Res<PathBuf> {
+    Ok(env_dir("APPDATA")?.join(r"Spotify\Apps\xpui.spa"))
+}
+
+/// The user's themes and extensions: every *.css and *.js here is loaded into Spotify.
+pub fn ext_dir() -> Res<PathBuf> {
+    Ok(env_dir("APPDATA")?.join(r"solstice\extensions"))
+}
+
+/// Where Solstice keeps its installed exes and logs.
+pub fn home() -> Res<PathBuf> {
+    Ok(env_dir("LOCALAPPDATA")?.join("solstice"))
+}
+
+fn backup_of(spa: &Path) -> PathBuf {
+    spa.with_extension("spa.solstice-bak")
+}
+
+pub fn is_patched(spa: &Path) -> Res<bool> {
+    Ok(ZipArchive::new(File::open(spa)?)?.index_for_name(MARKER).is_some())
+}
+
+/// Returns the names of user files that were skipped because of unsafe names.
+pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
+    let bak = backup_of(spa);
+    if !is_patched(spa)? {
+        // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
+        fs::copy(spa, &bak)?;
+    } else if !bak.exists() {
+        return Err(format!("{} is patched but {} is missing; reinstall Spotify", spa.display(), bak.display()).into());
+    }
+    let tmp = spa.with_extension("spa.solstice-tmp");
+    let skipped = match patch(&bak, &tmp, ext) {
+        Ok(skipped) => skipped,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    replace(&tmp, spa)?;
+    println!("patched {} (restart Spotify to load Solstice)", spa.display());
+    for name in &skipped {
+        eprintln!("skipped {name}: rename it using only letters, digits, '.', '_' and '-'");
+    }
+    Ok(skipped)
+}
+
+pub fn restore(spa: &Path) -> Res<()> {
+    if !is_patched(spa)? {
+        // Also covers a Spotify update: never put an older backup over a newer pristine spa.
+        println!("{} is not patched, nothing to restore", spa.display());
+        return Ok(());
+    }
+    let tmp = spa.with_extension("spa.solstice-tmp");
+    fs::copy(backup_of(spa), &tmp)?;
+    replace(&tmp, spa)?;
+    println!("restored {}", spa.display());
+    Ok(())
+}
+
+pub fn status(spa: &Path) -> Res<()> {
+    let state = if is_patched(spa)? { "patched" } else { "not patched" };
+    let bak = if backup_of(spa).exists() { "backup present" } else { "no backup" };
+    println!("{}: {state}, {bak}", spa.display());
+    Ok(())
+}
+
+/// Re-apply whenever Spotify replaces xpui.spa (its updates do) or the user's extensions change.
+/// Runs forever; one instance per user.
+pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = home()?;
+    fs::create_dir_all(&home)?;
+    // share_mode(0) keeps the lock file exclusively open, so a second watcher can't open it and exits.
+    let _lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .share_mode(0)
+        .open(home.join("watch.lock"))
+        .map_err(|_| "another watcher is already running")?;
+    let mut last_error = String::new();
+    loop {
+        match watch_tick(spa, ext) {
+            Ok(Some(skipped)) => {
+                log(&home, "re-applied Solstice (Spotify updated or extensions changed)");
+                for name in skipped {
+                    log(&home, &format!("skipped {name}: rename it using only letters, digits, '.', '_' and '-'"));
+                }
+            }
+            Ok(None) => last_error.clear(),
+            Err(e) if e.to_string() != last_error => {
+                last_error = e.to_string();
+                log(&home, &last_error);
+            }
+            Err(_) => {} // same error as last time, don't flood the log
+        }
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+}
+
+/// `Some(skipped files)` when it re-applied, `None` when nothing needed doing.
+fn watch_tick(spa: &Path, ext: &Path) -> Res<Option<Vec<String>>> {
+    if !spa.exists() {
+        return Ok(None);
+    }
+    let spa_time = fs::metadata(spa)?.modified()?;
+    // Give Spotify's updater time to finish writing before reading the file.
+    if spa_time.elapsed().unwrap_or_default().as_secs() < 5 {
+        return Ok(None);
+    }
+    let ext_changed = newest(ext).is_some_and(|t| t > spa_time);
+    if is_patched(spa)? && !ext_changed {
+        return Ok(None);
+    }
+    apply(spa, ext).map(Some)
+}
+
+/// Latest modification time of `dir` or anything directly in it (the folder's own time covers deletions).
+fn newest(dir: &Path) -> Option<std::time::SystemTime> {
+    let now = std::time::SystemTime::now();
+    let entries = fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.metadata().ok()?.modified().ok());
+    // Future times (e.g. from zip-extracted themes) would look "changed" forever, so ignore them.
+    entries.chain(fs::metadata(dir).ok()?.modified().ok()).filter(|t| *t <= now).max()
+}
+
+/// The user's *.css and *.js files sorted by name, plus the names skipped as unsafe.
+fn user_files(ext: &Path) -> Res<(Vec<(String, Vec<u8>)>, Vec<String>)> {
+    let Ok(dir) = fs::read_dir(ext) else { return Ok((vec![], vec![])) };
+    let (mut out, mut skipped) = (vec![], vec![]);
+    for entry in dir {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.ends_with(".css") || name.ends_with(".js")) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        // Names go into HTML attributes, so only allow characters that can't break out of them.
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+            skipped.push(name);
+            continue;
+        }
+        out.push((name, fs::read(entry.path())?));
+    }
+    out.sort();
+    Ok((out, skipped))
+}
+
+fn log(home: &Path, msg: &str) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(home.join("watch.log")) {
+        let _ = writeln!(f, "[unix {secs}] {msg}");
+    }
+}
+
+fn replace(tmp: &Path, spa: &Path) -> Res<()> {
+    fs::rename(tmp, spa).map_err(|e| {
+        let _ = fs::remove_file(tmp);
+        format!("can't replace {}: {e}. Close Spotify and try again.", spa.display()).into()
+    })
+}
+
+/// Copy `src` to `dst` untouched except index.html (tags added after Spotify's runtime) plus the loader and user files.
+fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
+    let mut zin = ZipArchive::new(File::open(src)?)?;
+    let mut html = String::new();
+    zin.by_name("index.html")?.read_to_string(&mut html)?;
+    if !html.contains(ANCHOR) {
+        return Err("index.html has no xpui-snapshot.js script tag; this Spotify version isn't supported yet".into());
+    }
+    let (user, skipped) = user_files(ext)?;
+    let mut tags = TAG.to_string();
+    for (name, _) in &user {
+        tags += &if name.ends_with(".css") {
+            format!(r#"<link rel="stylesheet" href="/solstice-ext/{name}">"#)
+        } else {
+            format!(r#"<script defer="defer" src="/solstice-ext/{name}"></script>"#)
+        };
+    }
+    let html = html.replacen(ANCHOR, &format!("{ANCHOR}{tags}"), 1);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let mut zout = ZipWriter::new(File::create(dst)?);
+    for i in 0..zin.len() {
+        let f = zin.by_index_raw(i)?;
+        if f.name() == "index.html" {
+            zout.start_file("index.html", opts)?;
+            zout.write_all(html.as_bytes())?;
+        } else {
+            zout.raw_copy_file(f)?;
+        }
+    }
+    zout.start_file(MARKER, opts)?;
+    zout.write_all(LOADER.as_bytes())?;
+    for (name, bytes) in &user {
+        zout.start_file(format!("solstice-ext/{name}"), opts)?;
+        zout.write_all(bytes)?;
+    }
+    zout.finish()?;
+    Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_all(p: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut z = ZipArchive::new(File::open(p).unwrap()).unwrap();
+        (0..z.len())
+            .map(|i| {
+                let mut f = z.by_index(i).unwrap();
+                let mut b = Vec::new();
+                f.read_to_end(&mut b).unwrap();
+                (f.name().to_string(), b)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apply_is_idempotent_and_restore_is_exact() {
+        let dir = std::env::temp_dir().join(format!("solstice-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let spa = dir.join("xpui.spa");
+        {
+            let mut z = ZipWriter::new(File::create(&spa).unwrap());
+            z.start_file("a.js", SimpleFileOptions::default()).unwrap();
+            z.write_all(b"console.log(1)").unwrap();
+            z.start_file("index.html", SimpleFileOptions::default()).unwrap();
+            z.write_all(format!("<body>{ANCHOR}</body>").as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let original = fs::read(&spa).unwrap();
+        let ext = dir.join("ext"); // doesn't exist yet: no user files
+        let set_age = |p: &Path, secs: i64| {
+            use std::os::windows::fs::OpenOptionsExt;
+            let now = std::time::SystemTime::now();
+            let d = std::time::Duration::from_secs(secs.unsigned_abs());
+            let t = if secs >= 0 { now - d } else { now + d };
+            // FILE_FLAG_BACKUP_SEMANTICS lets this open folders too.
+            File::options().write(true).custom_flags(0x0200_0000).open(p).unwrap().set_modified(t).unwrap();
+        };
+        let age = |p: &Path| set_age(p, 60);
+
+        apply(&spa, &ext).unwrap();
+        let once = fs::read(&spa).unwrap();
+        let entries = read_all(&spa);
+        assert_eq!(entries[0], ("a.js".into(), b"console.log(1)".to_vec()));
+        assert_eq!(String::from_utf8_lossy(&entries[1].1), format!("<body>{ANCHOR}{TAG}</body>"));
+        assert_eq!(entries[2].0, MARKER);
+
+        apply(&spa, &ext).unwrap();
+        assert_eq!(fs::read(&spa).unwrap(), once, "second apply must not stack");
+
+        restore(&spa).unwrap();
+        assert_eq!(fs::read(&spa).unwrap(), original);
+        restore(&spa).unwrap(); // no-op when not patched
+
+        // Watcher: a just-written spa is left alone, an older unpatched one gets patched once.
+        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "must wait for a fresh write to settle");
+        age(&spa);
+        assert_eq!(watch_tick(&spa, &ext).unwrap(), Some(vec![]));
+        assert!(is_patched(&spa).unwrap());
+        age(&spa);
+        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "already patched");
+        assert!(watch_tick(&dir.join("missing.spa"), &ext).unwrap().is_none());
+
+        // User files: loaded after the loader, in name order; a change triggers a re-apply.
+        fs::create_dir_all(&ext).unwrap();
+        fs::write(ext.join("b.js"), "1").unwrap();
+        fs::write(ext.join("a.css"), "body{}").unwrap();
+        fs::write(ext.join("notes.txt"), "ignored").unwrap();
+        assert_eq!(watch_tick(&spa, &ext).unwrap(), Some(vec![]), "extension change must re-apply");
+        let entries = read_all(&spa);
+        let html = String::from_utf8_lossy(&entries[1].1).into_owned();
+        assert_eq!(html, format!(
+            r#"<body>{ANCHOR}{TAG}<link rel="stylesheet" href="/solstice-ext/a.css"><script defer="defer" src="/solstice-ext/b.js"></script></body>"#
+        ));
+        let names: Vec<_> = entries.iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(names, ["a.js", "index.html", MARKER, "solstice-ext/a.css", "solstice-ext/b.js"]);
+
+        fs::write(ext.join("bad name.js"), "").unwrap();
+        assert_eq!(apply(&spa, &ext).unwrap(), ["bad name.js"], "unsafe names are skipped, not fatal");
+        assert!(!read_all(&spa).iter().any(|e| e.0.contains("bad")));
+        for f in ["a.css", "bad name.js", "notes.txt", ""] {
+            set_age(&ext.join(f), 120);
+        }
+        set_age(&ext.join("b.js"), -3600);
+        age(&spa);
+        assert!(watch_tick(&spa, &ext).unwrap().is_none(), "future timestamps must not loop");
+        restore(&spa).unwrap();
+        assert_eq!(fs::read(&spa).unwrap(), original);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
