@@ -250,9 +250,11 @@
     entry.name = name;
     if (entry.list.at(-1)?.uris.join() === uris.join()) return false;
     entry.list = [...entry.list, { ts: Date.now(), uris }].slice(-KEEP);
-    // Over the size guard: drop this playlist's oldest snapshots (keeping the two "show changes" compares), else skip.
+    // Over the size guard: drop oldest snapshots, this playlist first, then every playlist's, down to the two
+    // "show changes" compares (the only ones read); still too big: skip.
     const total = () => Object.values(snaps).reduce((n, s) => n + s.list.reduce((m, x) => m + x.uris.length, 0), 0);
     while (total() > MAX_URIS && entry.list.length > 2) entry.list.shift();
+    if (total() > MAX_URIS) for (const s of Object.values(snaps)) s.list = s.list.slice(-2);
     if (total() > MAX_URIS) {
       console.warn(`[${NAME}] skipped ${name}: snapshots would hold ${total()} tracks (limit ${MAX_URIS})`);
       return null;

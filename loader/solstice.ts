@@ -166,6 +166,7 @@ function pollWatchers() {
     if (++watchErrors < 5) return; // a player re-init can fail a few ticks
     clearInterval(watchTimer); // a broken lookup would otherwise fail twice a second forever
     watchTimer = undefined;
+    watchErrors = 0; // a later onChange restarts the poller with its retries
     watchers.clear();
     console.error("[solstice] onChange stopped", e);
     return;
