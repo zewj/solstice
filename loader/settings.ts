@@ -1,4 +1,5 @@
 // User files (themes and extensions) and the in-app Solstice settings dialog.
+import { dialog } from "./ui";
 
 declare global {
   interface Window {
@@ -36,23 +37,16 @@ export function loadUserFiles() {
   }
 }
 
-let dialog: HTMLDialogElement | null = null;
+const HOTKEYS: [string, string][] = [
+  ["Alt+Shift+K", "command palette (every plugin action is there)"],
+  ["Alt+Shift+O", "these settings"],
+  ["Alt+Shift+F5", "reload Spotify"],
+];
 
 export function openSettings(version: string, status: () => string) {
-  dialog?.remove();
-  dialog = document.createElement("dialog");
-  dialog.setAttribute("aria-labelledby", "solstice-settings-title");
-  dialog.style.cssText =
-    "min-width:360px;max-width:480px;padding:20px 24px;border:0;border-radius:12px;" +
-    "background:var(--background-elevated-base,#1f1f1f);color:var(--text-base,#fff);font:14px system-ui,sans-serif;" +
-    "box-shadow:0 12px 40px #000c";
-
-  const title = document.createElement("h2");
-  title.id = "solstice-settings-title";
-  title.textContent = "Solstice";
-  title.style.cssText = "margin:0 0 4px;font-size:20px";
+  const body = document.createElement("div");
   const sub = document.createElement("p");
-  sub.textContent = `${version} · ${status()}`;
+  sub.textContent = `Version ${version}, ${status()}.`;
   sub.style.cssText = "margin:0 0 16px;color:var(--text-subdued,#b3b3b3)";
 
   const files = window.solsticeFiles ?? [];
@@ -62,6 +56,11 @@ export function openSettings(version: string, status: () => string) {
   legend.textContent = files.length ? "Themes and extensions" : "No themes or extensions installed";
   legend.style.cssText = "font-weight:700;margin-bottom:8px";
   list.appendChild(legend);
+
+  const hint = document.createElement("p");
+  hint.setAttribute("role", "status");
+  hint.textContent = "Add files to %APPDATA%\\solstice\\extensions, then reload.";
+  hint.style.cssText = "margin:0 0 16px;color:var(--text-subdued,#b3b3b3);font-size:13px";
 
   const off = disabled();
   for (const name of files) {
@@ -77,41 +76,33 @@ export function openSettings(version: string, status: () => string) {
       localStorage.setItem(DISABLED_KEY, JSON.stringify([...now]));
       hint.textContent = "Reload to apply changes.";
     };
-    const kind = name.endsWith(".css") ? "theme" : "extension";
     const text = document.createElement("span");
     text.textContent = `${name} `;
     const tag = document.createElement("span");
-    tag.textContent = kind;
+    tag.textContent = name.endsWith(".css") ? "theme" : "extension";
     tag.style.color = "var(--text-subdued,#b3b3b3)";
     text.appendChild(tag);
     row.append(box, text);
     list.appendChild(row);
   }
 
-  const hint = document.createElement("p");
-  hint.setAttribute("role", "status");
-  hint.textContent = "Add files in %APPDATA%\\solstice\\extensions, then reload.";
-  hint.style.cssText = "margin:0 0 16px;color:var(--text-subdued,#b3b3b3);font-size:13px";
+  const keys = document.createElement("dl");
+  keys.style.cssText = "display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0 0 16px;font-size:13px";
+  for (const [key, what] of HOTKEYS) {
+    const dt = Object.assign(document.createElement("dt"), { textContent: key });
+    dt.style.fontWeight = "700";
+    const dd = Object.assign(document.createElement("dd"), { textContent: what });
+    dd.style.cssText = "margin:0;color:var(--text-subdued,#b3b3b3)";
+    keys.append(dt, dd);
+  }
 
-  const buttons = document.createElement("div");
-  buttons.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
-  const button = (label: string, primary: boolean, onClick: () => void) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    b.style.cssText =
-      "padding:8px 18px;border-radius:999px;font:700 14px system-ui,sans-serif;cursor:pointer;" +
-      (primary
-        ? "border:0;background:var(--essential-bright-accent,#1ed760);color:#000"
-        : "border:1px solid var(--essential-subdued,#7c7c7c);background:transparent;color:inherit");
-    b.onclick = onClick;
-    buttons.appendChild(b);
-    return b;
-  };
-  button("Close", false, () => dialog?.close());
-  button("Reload Spotify", true, () => location.reload());
-
-  dialog.append(title, sub, list, hint, buttons);
-  dialog.addEventListener("close", () => dialog?.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
+  body.append(sub, list, hint, keys);
+  dialog({
+    title: "Solstice",
+    body,
+    buttons: [
+      { label: "Close" },
+      { label: "Reload Spotify", primary: true, onClick: () => location.reload() },
+    ],
+  });
 }

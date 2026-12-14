@@ -1,7 +1,7 @@
 use solstice::{apply, default_spa, ext_dir, home, restore, status, Res};
 use std::fs;
 use std::path::PathBuf;
-use std::process::{exit, Command};
+use std::process::{exit, Command, Stdio};
 
 const USAGE: &str = "usage: solstice <install|uninstall|apply|restore|status> [--spa <path to xpui.spa>]
   install    copy Solstice to %LOCALAPPDATA%\\solstice, patch Spotify, re-patch after every Spotify update
@@ -43,8 +43,29 @@ fn fail(msg: &str) -> ! {
     exit(1)
 }
 
-fn stop_watcher() {
-    let _ = Command::new("taskkill").args(["/F", "/IM", WATCH_EXE]).output();
+/// Full path, so a reg.exe/taskkill.exe dropped next to solstice.exe can't run instead.
+fn system32(exe: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join(exe)
+}
+
+/// Stop our own watcher by the pid it recorded (the image-name filter guards against a reused pid),
+/// then wait for it to exit so its exe can be overwritten.
+fn stop_watcher() -> Res<()> {
+    let home = home()?;
+    if let Ok(pid) = fs::read_to_string(home.join("watch.pid")) {
+        let _ = Command::new(system32("taskkill.exe"))
+            .args(["/F", "/PID", pid.trim(), "/FI", &format!("IMAGENAME eq {WATCH_EXE}")])
+            .output();
+    }
+    for _ in 0..50 {
+        // The watcher holds watch.lock exclusively while it runs.
+        if !home.join("watch.lock").exists() || fs::OpenOptions::new().write(true).open(home.join("watch.lock")).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("the Solstice watcher didn't stop; end solstice-watch.exe in Task Manager and retry".into())
 }
 
 fn install(spa: &std::path::Path) -> Res<()> {
@@ -52,14 +73,14 @@ fn install(spa: &std::path::Path) -> Res<()> {
     let src_dir = here.parent().ok_or("can't find solstice.exe's folder")?;
     let bin = home()?.join("bin");
     fs::create_dir_all(&bin)?;
-    stop_watcher(); // the running watcher locks its exe
+    stop_watcher()?; // the running watcher locks its exe
     if here != bin.join("solstice.exe") {
         fs::copy(&here, bin.join("solstice.exe"))?;
         fs::copy(src_dir.join(WATCH_EXE), bin.join(WATCH_EXE))
             .map_err(|e| format!("{WATCH_EXE} must sit next to solstice.exe: {e}"))?;
     }
     let watcher = bin.join(WATCH_EXE);
-    let ok = Command::new("reg")
+    let ok = Command::new(system32("reg.exe"))
         .args(["add", RUN_KEY, "/v", "Solstice", "/t", "REG_SZ", "/f", "/d"])
         .arg(format!("\"{}\"", watcher.display()))
         .output()?
@@ -70,17 +91,20 @@ fn install(spa: &std::path::Path) -> Res<()> {
     }
     let ext = ext_dir()?;
     fs::create_dir_all(&ext)?;
+    // Start the watcher first so a failed apply below doesn't leave Solstice without it until next logon.
+    // No inherited console: the watcher outlives this window.
+    Command::new(&watcher).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     apply(spa, &ext)?;
-    Command::new(&watcher).spawn()?;
     println!("installed to {}; Solstice will re-patch Spotify after updates", bin.display());
     println!("put themes (*.css) and extensions (*.js) in {}", ext.display());
     Ok(())
 }
 
 fn uninstall(spa: &std::path::Path) -> Res<()> {
-    let _ = Command::new("reg").args(["delete", RUN_KEY, "/v", "Solstice", "/f"]).output();
-    stop_watcher();
+    let _ = Command::new(system32("reg.exe")).args(["delete", RUN_KEY, "/v", "Solstice", "/f"]).output();
+    stop_watcher()?;
     restore(spa)?;
+    let _ = fs::remove_file(spa.with_extension("spa.solstice-bak"));
     println!("uninstalled; {} can be deleted", home()?.display());
     Ok(())
 }

@@ -38,8 +38,23 @@ pub fn is_patched(spa: &Path) -> Res<bool> {
     Ok(ZipArchive::new(File::open(spa)?)?.index_for_name(MARKER).is_some())
 }
 
+/// Exclusive lock next to the spa, held for a whole apply/restore so the CLI and the watcher never interleave
+/// (they share one tmp file and the backup). Waits up to 30 s for the other side to finish.
+fn patch_lock(spa: &Path) -> Res<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = spa.with_extension("spa.solstice-lock");
+    for _ in 0..60 {
+        if let Ok(f) = fs::OpenOptions::new().write(true).create(true).share_mode(0).open(&path) {
+            return Ok(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(format!("{} is busy (another Solstice is patching); try again", path.display()).into())
+}
+
 /// Returns the names of user files that were skipped because of unsafe names.
 pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
+    let _lock = patch_lock(spa)?;
     let bak = backup_of(spa);
     if !is_patched(spa)? {
         // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
@@ -64,13 +79,18 @@ pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
 }
 
 pub fn restore(spa: &Path) -> Res<()> {
-    if !is_patched(spa)? {
+    let _lock = patch_lock(spa)?;
+    let bak = backup_of(spa);
+    // A spa that isn't a readable zip (crash mid-write, disk error) is recovered from an intact backup.
+    let broken = is_patched(spa).is_err() && is_patched(&bak).is_ok_and(|patched| !patched);
+    if !broken && !is_patched(spa)? {
         // Also covers a Spotify update: never put an older backup over a newer pristine spa.
         println!("{} is not patched, nothing to restore", spa.display());
         return Ok(());
     }
     let tmp = spa.with_extension("spa.solstice-tmp");
-    fs::copy(backup_of(spa), &tmp)?;
+    fs::copy(&bak, &tmp)?;
+    File::options().write(true).open(&tmp)?.sync_all()?; // flushing needs write access
     replace(&tmp, spa)?;
     println!("restored {}", spa.display());
     Ok(())
@@ -96,10 +116,21 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         .share_mode(0)
         .open(home.join("watch.lock"))
         .map_err(|_| "another watcher is already running")?;
+    let _ = fs::write(home.join("watch.pid"), std::process::id().to_string());
     let mut last_error = String::new();
+    // After a failure, wait for the spa or the extensions to change instead of rewriting 12 MB every 10 s.
+    let mut failed_on = None;
     loop {
-        match watch_tick(spa, ext) {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let inputs = (fs::metadata(spa).and_then(|m| m.modified()).ok(), user_files_hash(ext));
+        if failed_on == Some(inputs) {
+            continue;
+        }
+        let result = watch_tick(spa, ext);
+        failed_on = result.is_err().then_some(inputs);
+        match result {
             Ok(Some(skipped)) => {
+                last_error.clear();
                 log(&home, "re-applied Solstice (Spotify updated or extensions changed)");
                 for name in skipped {
                     log(&home, &format!("skipped {name}: rename it using only letters, digits, '.', '_' and '-'"));
@@ -112,7 +143,6 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
             }
             Err(_) => {} // same error as last time, don't flood the log
         }
-        std::thread::sleep(std::time::Duration::from_secs(10));
     }
 }
 
@@ -126,19 +156,35 @@ fn watch_tick(spa: &Path, ext: &Path) -> Res<Option<Vec<String>>> {
     if spa_time.elapsed().unwrap_or_default().as_secs() < 5 {
         return Ok(None);
     }
-    let ext_changed = newest(ext).is_some_and(|t| t > spa_time);
-    if is_patched(spa)? && !ext_changed {
+    // Compare contents, not times: copying a file over another keeps the old modification time.
+    if is_patched(spa)? && bundled_files(spa)? == user_files(ext)?.0 {
         return Ok(None);
     }
     apply(spa, ext).map(Some)
 }
 
-/// Latest modification time of `dir` or anything directly in it (the folder's own time covers deletions).
-fn newest(dir: &Path) -> Option<std::time::SystemTime> {
-    let now = std::time::SystemTime::now();
-    let entries = fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.metadata().ok()?.modified().ok());
-    // Future times (e.g. from zip-extracted themes) would look "changed" forever, so ignore them.
-    entries.chain(fs::metadata(dir).ok()?.modified().ok()).filter(|t| *t <= now).max()
+/// The user files currently inside the spa, in the same shape as `user_files`.
+fn bundled_files(spa: &Path) -> Res<Vec<(String, Vec<u8>)>> {
+    let mut z = ZipArchive::new(File::open(spa)?)?;
+    let mut out = vec![];
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        if let Some(name) = f.name().strip_prefix("solstice-ext/") {
+            let name = name.to_string();
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            out.push((name, bytes));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn user_files_hash(ext: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    user_files(ext).ok()?.0.hash(&mut h);
+    Some(h.finish())
 }
 
 /// The user's *.css and *.js files sorted by name, plus the names skipped as unsafe.
@@ -209,7 +255,7 @@ fn patch(src: &Path, dst: &Path, ext: &Path) -> Res<Vec<String>> {
         zout.start_file(format!("solstice-ext/{name}"), opts)?;
         zout.write_all(bytes)?;
     }
-    zout.finish()?;
+    zout.finish()?.sync_all()?; // on disk before the rename, so a crash can't leave a half-written spa
     Ok(skipped)
 }
 
@@ -300,6 +346,15 @@ mod tests {
         set_age(&ext.join("b.js"), -3600);
         age(&spa);
         assert!(watch_tick(&spa, &ext).unwrap().is_none(), "future timestamps must not loop");
+        fs::write(ext.join("a.css"), "body{color:red}").unwrap();
+        set_age(&ext.join("a.css"), 3600); // copied-over file keeping an old time
+        set_age(&ext.join(""), 3600);
+        assert!(watch_tick(&spa, &ext).unwrap().is_some(), "new content must re-apply even with an old mtime");
+        restore(&spa).unwrap();
+        assert_eq!(fs::read(&spa).unwrap(), original);
+
+        // A corrupted spa is recovered from the backup.
+        fs::write(&spa, b"not a zip").unwrap();
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
         fs::remove_dir_all(&dir).unwrap();

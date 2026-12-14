@@ -6,6 +6,7 @@
 // so nothing depends on minified names or module ids.
 
 import { loadUserFiles, openSettings } from "./settings";
+import { button, commands, confirmDialog, dialog, injectStyles, openPalette, storage, toast } from "./ui";
 
 type Require = ((id: string | number) => any) & { m: Record<string, Function> };
 
@@ -16,7 +17,7 @@ declare global {
   }
 }
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
@@ -87,6 +88,11 @@ const api = {
     return api.service("PlaylistAPI");
   },
 
+  /** Plugin building blocks: commands for the palette, per-plugin storage, toast and dialog. */
+  commands,
+  storage,
+  ui: { toast, dialog, button, confirm: confirmDialog, palette: openPalette },
+
   /** Open the Solstice settings dialog (also Alt+Shift+O, or click the startup banner). */
   settings(): void {
     openSettings(VERSION, () => status);
@@ -122,7 +128,11 @@ const api = {
           const key = `${s?.item?.uri}|${s?.isPaused}`;
           if (key !== last) {
             last = key;
-            fn(s);
+            try {
+              fn(s);
+            } catch (e) {
+              console.error("[solstice] onChange callback failed", e); // the extension's bug; keep watching
+            }
           }
         } catch (e) {
           clearInterval(timer); // a broken lookup would otherwise rescan every module twice a second
@@ -154,27 +164,36 @@ function findPlatform(): any {
 
 function banner(text: string) {
   const el = document.createElement("button");
+  el.type = "button";
   el.id = "solstice-banner";
-  el.setAttribute("role", "status");
   el.title = "Open Solstice settings";
   el.textContent = text;
   el.style.cssText =
     "position:fixed;bottom:96px;right:16px;z-index:99999;padding:8px 14px;border:0;border-radius:8px;" +
-    "background:#f5a623;color:#1a1a1a;font:600 13px system-ui,sans-serif;box-shadow:0 4px 12px #0006;cursor:pointer";
+    "background:var(--essential-bright-accent,#1ed760);color:#000;font-family:inherit;font-size:13px;font-weight:700;" +
+    "box-shadow:0 4px 12px #0006;cursor:pointer";
   el.onclick = () => {
+    api.settings(); // open first, so focus has somewhere to return; the banner goes away with the dialog
     el.remove();
-    api.settings();
   };
   document.body.appendChild(el);
   return el;
 }
 
+/** Remove the banner once it's not being hovered or focused (removing a focused element drops focus to <body>). */
+function dismiss(el: HTMLElement) {
+  if (!el.isConnected) return;
+  if (el.matches(":focus,:hover")) setTimeout(() => dismiss(el), 1000);
+  else el.remove();
+}
+
 try {
   window.solstice = api;
+  injectStyles();
   const el = banner(`Solstice ${VERSION}`);
   const fail = (why: string) => {
-    status = why;
-    el.textContent += ` · ${why}`;
+    status = `couldn't start (${why})`;
+    el.textContent = "Solstice couldn't start. Click for details";
   };
   api.ready = new Promise<void>((resolve, reject) => {
     const hookTimeout = setTimeout(() => reject(new Error("hook failed")), 10000);
@@ -186,23 +205,28 @@ try {
         clearTimeout(hookTimeout);
         api.require = req;
         const started = Date.now();
+        // Ready means extensions can use the player right away: platform found AND PlayerAPI resolves.
         const poll = setInterval(() => {
-          platform = findPlatform();
-          if (platform) {
+          platform ||= findPlatform();
+          let player = false;
+          try {
+            player = !!(platform && api.service("PlayerAPI"));
+          } catch {
+            // registry not filled yet; keep polling
+          }
+          if (player) {
             clearInterval(poll);
             resolve();
           } else if (Date.now() - started > 30000) {
             clearInterval(poll);
-            reject(new Error("platform not found"));
+            reject(new Error(platform ? "player not found" : "platform not found"));
           }
         }, 250);
       },
     ]);
   });
-  // Resolve the core services once Spotify has settled, so a broken lookup shows on the banner, not later in an extension.
-  api.ready
-    .then(() => new Promise((r) => setTimeout(r, 2000)))
-    .then(
+  // Check the other core services too, so a broken lookup shows on the banner, not later in an extension.
+  api.ready.then(
       () => {
         const missing = CORE_SERVICES.filter((name) => {
           try {
@@ -211,10 +235,10 @@ try {
             return true;
           }
         });
-        if (missing.length) return fail(`missing: ${missing.join(", ")}`);
-        status = "ready";
-        el.textContent += " · ready";
-        setTimeout(() => el.remove(), 4000);
+        if (missing.length) return fail(`missing ${missing.join(", ")}`);
+        status = "running";
+        el.textContent += " is running";
+        setTimeout(() => dismiss(el), 4000);
       },
       (e) => fail(e.message),
     );
@@ -222,6 +246,8 @@ try {
   console.error("[solstice]", e);
 }
 
+commands.register({ id: "solstice.settings", title: "Solstice: settings", run: () => api.settings() });
+commands.register({ id: "solstice.reload", title: "Solstice: reload Spotify", run: () => location.reload() });
 // Hotkeys avoid Spotify's own Alt+Shift set (B like, S liked songs, R sidebar, U friends...); free: A E F G I K O T V W X Z, F5.
 // Separate guards: a bad user file or hotkey setup must not take down the API above.
 try {
@@ -235,6 +261,9 @@ try {
     if (e.code === "KeyO") {
       e.preventDefault();
       api.settings();
+    } else if (e.code === "KeyK") {
+      e.preventDefault();
+      openPalette();
     } else if (e.code === "F5") {
       e.preventDefault();
       location.reload();

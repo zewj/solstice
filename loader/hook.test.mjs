@@ -53,7 +53,7 @@ assert.equal(ctx.solstice.platform, platform);
 assert.equal(ctx.solstice.service("PlayerAPI").name, "PlayerAPI");
 assert.equal(ctx.solstice.library.name, "LibraryAPI");
 assert.throws(() => ctx.solstice.service("NopeAPI"), /no service named NopeAPI/);
-await new Promise((r) => setTimeout(r, 2200)); // banner's service check runs 2 s after ready
-assert.match(banners[0].textContent, /· ready$/);
+await new Promise((r) => setTimeout(r, 50));
+assert.match(banners[0].textContent, / is running$/);
 console.log("loader ok:", banners[0].textContent);
 process.exit(0);

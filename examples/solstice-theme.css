@@ -12,7 +12,7 @@
   --text-subdued: #b8ab9b;
   --text-bright-accent: #f5a623;
   --text-positive: #f5a623;
-  --essential-subdued: #7d7266;
+  --essential-subdued: #8c8174;
   --essential-bright-accent: #f5a623;
   --essential-positive: #f5a623;
   --decorative-subdued: #2e2721;
@@ -27,6 +27,6 @@
   --background-elevated-highlight: #ffb84a;
   --background-elevated-press: #d98e12;
   --background-tinted-base: #f5a623;
-  --background-tinted-highlight: #f5a623;
-  --background-tinted-press: #f5a623;
+  --background-tinted-highlight: #ffb84a;
+  --background-tinted-press: #d98e12;
 }
