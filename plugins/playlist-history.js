@@ -231,6 +231,8 @@
   // --- end shared helpers ---
 
   const KEEP = 5;
+  // ~40 chars a uri: 25000 is ~1 MB of the ~5 M-char localStorage shared with Spotify and every other plugin.
+  const MAX_URIS = 25000;
   // snaps: { [playlistUri]: { name, list: [{ ts, uris }] } }; names: { [trackUri]: "Title · Artist" }
   const diff = (prev, cur) => {
     const a = new Set(prev);
@@ -239,7 +241,7 @@
   };
   console.assert(JSON.stringify(diff(["a", "b"], ["b", "c"])) === '{"added":["c"],"removed":["a"]}');
 
-  /** Takes a snapshot; returns false when nothing changed since the last one. */
+  /** Takes a snapshot; returns false when nothing changed since the last one, null when it was skipped as too big. */
   async function snapshot(uri, name) {
     const tracks = await readTracks(uri);
     const uris = tracks.map((t) => t.uri);
@@ -248,6 +250,13 @@
     entry.name = name;
     if (entry.list.at(-1)?.uris.join() === uris.join()) return false;
     entry.list = [...entry.list, { ts: Date.now(), uris }].slice(-KEEP);
+    // Over the size guard: drop this playlist's oldest snapshots (keeping the two "show changes" compares), else skip.
+    const total = () => Object.values(snaps).reduce((n, s) => n + s.list.reduce((m, x) => m + x.uris.length, 0), 0);
+    while (total() > MAX_URIS && entry.list.length > 2) entry.list.shift();
+    if (total() > MAX_URIS) {
+      console.warn(`[${NAME}] skipped ${name}: snapshots would hold ${total()} tracks (limit ${MAX_URIS})`);
+      return null;
+    }
     const names = store.get("names", {});
     for (const t of tracks) names[t.uri] = label(t);
     return save("snaps", snaps) && save("names", keepNames(names, snaps));
@@ -272,6 +281,8 @@
       const v = await form("Snapshot a playlist", [{ key: "uri", label: "Playlist (re-snapshotted each Spotify start)", options: lists.map((p) => [p.uri, p.name]) }], "Snapshot");
       if (!v) return;
       const changed = await snapshot(v.uri, lists.find((p) => p.uri === v.uri)?.name ?? v.uri);
+      if (changed === null)
+        return solstice.ui.toast(`${NAME}: not saved, snapshots would pass ${MAX_URIS} tracks in all. Stop watching a big playlist first.`);
       solstice.ui.toast(`${NAME}: ${changed ? "snapshot saved" : "no changes since the last snapshot"}`);
     }),
   });
@@ -316,12 +327,14 @@
 
   // Snapshot every watched playlist once Spotify has settled after start.
   setTimeout(async () => {
+    let skipped = 0;
     for (const [uri, name] of watchedOptions()) {
       try {
-        await snapshot(uri, name);
+        if ((await snapshot(uri, name)) === null) skipped++;
       } catch (e) {
         console.warn(`[${NAME}] startup snapshot of ${name} failed`, e?.raw ?? e);
       }
     }
+    if (skipped) solstice.ui.toast(`${NAME}: skipped ${skipped} snapshot(s), over ${MAX_URIS} tracks in all. Stop watching a big playlist.`);
   }, 8000);
 })();

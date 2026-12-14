@@ -14,12 +14,24 @@
   let warnedFull = false;
 
   // Older versions kept up to 50000 plays; trim those once on load so the next flush fits.
+  // The only parse of "plays": after this the list lives in memory and flush just appends and writes.
   const stored = store.get("plays", []);
+  let plays = Array.isArray(stored) ? stored.slice(-CAP) : [];
   if (Array.isArray(stored) && stored.length > CAP) {
     try {
-      store.set("plays", stored.slice(-CAP));
+      store.set("plays", plays);
+      changed(stored.slice(0, -CAP), []);
     } catch (e) {
       console.error("[history] can't trim", e);
+    }
+  }
+
+  // Tells play-counts (and anyone else) what a write added and dropped, so they needn't re-read 1.6 MB.
+  function changed(removed, added) {
+    try {
+      window.dispatchEvent(new CustomEvent("solstice:history", { detail: { removed, added } }));
+    } catch (e) {
+      console.error("[history]", e);
     }
   }
 
@@ -72,22 +84,23 @@
 
   function flush() {
     if (!pending.length) return;
-    let plays = store.get("plays", []);
-    if (!Array.isArray(plays)) plays = [];
-    plays = plays.concat(pending);
-    if (plays.length > CAP) plays = plays.slice(-CAP);
+    const all = plays.concat(pending);
+    let next = all.length > CAP ? all.slice(-CAP) : all;
     // localStorage is ~5 M chars per origin, shared with Spotify: on quota errors drop the oldest fifth and retry.
     for (;;) {
       try {
-        store.set("plays", plays);
+        store.set("plays", next);
+        const added = pending;
+        plays = next;
         pending = [];
+        changed(all.slice(0, all.length - next.length), added);
         return;
       } catch (e) {
-        if (plays.length <= 1) {
+        if (next.length <= 1) {
           console.error("[history] can't save", e);
           return;
         }
-        plays = plays.slice(Math.ceil(plays.length / 5));
+        next = next.slice(Math.ceil(next.length / 5));
         if (!warnedFull) {
           warnedFull = true;
           solstice.ui.toast("History: storage is full, so the oldest plays were dropped. Export now and then to keep a full copy.");
@@ -129,7 +142,6 @@
     keywords: "scrobble backup download",
     run: () => {
       flush();
-      const plays = store.get("plays", []);
       const blob = new Blob([JSON.stringify(plays)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -147,7 +159,7 @@
     title: "History: clear",
     keywords: "delete reset scrobble",
     run: () => {
-      const n = store.get("plays", []).length + pending.length;
+      const n = plays.length + pending.length;
       solstice.ui.dialog({
         title: "Clear listening history?",
         body: `This deletes all ${n} recorded plays from this PC. Stats, Wrapped and streaks start over. Export first if you want a copy.`,
@@ -157,8 +169,10 @@
             label: "Delete history",
             primary: true,
             onClick: (close) => {
-              pending = [];
               store.set("plays", []);
+              changed(plays, []); // pending was never written, so listeners never counted it
+              plays = [];
+              pending = [];
               close();
               solstice.ui.toast("History: cleared");
             },

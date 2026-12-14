@@ -8,23 +8,42 @@
   const NOW_PLAYING = '[data-testid="now-playing-widget"]';
 
   const prefs = solstice.storage("play-counts");
-  const loadPlays = () => {
-    const p = solstice.storage("history").get("plays", []);
-    return Array.isArray(p) ? p : [];
-  };
+  // Counts per track, artist and album uri: built from the stored history on first use, then kept
+  // current from history.js's "solstice:history" events instead of re-parsing ~1.6 MB per track change.
+  let idx = null;
+  const bump = (m, k, d) => m.set(k, (m.get(k) || 0) + d);
+  function tally(p, d) {
+    if (!p) return;
+    bump(idx.track, p.uri, d);
+    for (const a of new Set(Array.isArray(p.artistUris) ? p.artistUris : [])) bump(idx.artist, a, d); // a play counts once per artist
+    bump(idx.album, p.albumUri, d);
+  }
+  function index() {
+    if (!idx) {
+      const p = solstice.storage("history").get("plays", []);
+      idx = { track: new Map(), artist: new Map(), album: new Map() };
+      for (const x of Array.isArray(p) ? p : []) tally(x, 1);
+    }
+    return idx;
+  }
+  window.addEventListener("solstice:history", (e) => {
+    if (!idx) return; // not built yet: the first build reads the saved list
+    for (const p of e.detail?.removed || []) tally(p, -1);
+    for (const p of e.detail?.added || []) tally(p, 1);
+  });
 
   function counts() {
     const item = solstice.player.state()?.item;
     if (!item?.uri || item.type === "ad") return null;
     const artistUri = item.artists?.[0]?.uri;
     const albumUri = item.album?.uri;
-    const c = { item, track: 0, artist: 0, album: 0 };
-    for (const p of loadPlays()) {
-      if (p.uri === item.uri) c.track++;
-      if (artistUri && p.artistUris?.includes(artistUri)) c.artist++;
-      if (albumUri && p.albumUri === albumUri) c.album++;
-    }
-    return c;
+    const { track, artist, album } = index();
+    return {
+      item,
+      track: track.get(item.uri) || 0,
+      artist: (artistUri && artist.get(artistUri)) || 0,
+      album: (albumUri && album.get(albumUri)) || 0,
+    };
   }
   const times = (n) => `${n.toLocaleString()} ${n === 1 ? "play" : "plays"}`;
 

@@ -55,5 +55,18 @@ assert.equal(ctx.solstice.library.name, "LibraryAPI");
 assert.throws(() => ctx.solstice.service("NopeAPI"), /no service named NopeAPI/);
 await new Promise((r) => setTimeout(r, 50));
 assert.match(banners[0].textContent, / is running$/);
+
+// onChange: one shared poll; each subscriber is told once per change, and unsubscribing one leaves the other.
+let st = { item: { uri: "a" }, isPaused: false };
+ctx.solstice.service("PlayerAPI").getState = () => st;
+const seenA = [], seenB = [];
+const offA = ctx.solstice.player.onChange((s) => seenA.push(s.item.uri));
+ctx.solstice.player.onChange((s) => seenB.push(s.item.uri));
+await new Promise((r) => setTimeout(r, 1100));
+st = { item: { uri: "b" }, isPaused: false };
+offA();
+await new Promise((r) => setTimeout(r, 600));
+assert.deepEqual(seenA, ["a"]);
+assert.deepEqual(seenB, ["a", "b"]);
 console.log("loader ok:", banners[0].textContent);
 process.exit(0);

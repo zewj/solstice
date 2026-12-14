@@ -56,11 +56,12 @@
 
   let queued = false;
   new MutationObserver(() => {
-    if (queued) return;
+    // Nothing chosen: no frame callback at all. Otherwise one sweep per frame, however many batches arrive.
+    if (queued || !(groups.size || shelves.size)) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      if (groups.size || shelves.size) sweep();
+      sweep();
     });
   }).observe(document.body, { childList: true, subtree: true });
 

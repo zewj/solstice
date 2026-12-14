@@ -9,7 +9,9 @@
   const fmt = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
   // timestamp is wall-clock ms (checked live), so the live position is the stored one plus time since.
   const pos = (s) => (s.isPaused ? s.positionAsOfTimestamp : s.positionAsOfTimestamp + (Date.now() - s.timestamp) * (s.speed || 1));
-  const marks = (uri) => store.get("marks", {})[uri];
+  // Parsed once; this plugin is the only writer, and every set below updates it.
+  let all = store.get("marks", {});
+  const marks = (uri) => all[uri];
 
   let cur = null;
   let lastAt = 0;
@@ -46,7 +48,7 @@
   // shortcut: 500 ms poll while anything is marked; fine for skip timing, switch to player events if they get mapped.
   setInterval(() => {
     try {
-      if (Object.keys(store.get("marks", {})).length) tick();
+      if (Object.keys(all).length) tick();
     } catch (e) {
       console.warn(`[${NAME}]`, e);
     }
@@ -57,11 +59,12 @@
     const uri = s?.item?.uri;
     if (!uri || typeof s.positionAsOfTimestamp !== "number") return toast("nothing playing");
     const at = Math.round(pos(s));
-    const all = store.get("marks", {});
-    const m = { ...all[uri], [which]: at };
+    const next = store.get("marks", {});
+    const m = { ...next[uri], [which]: at };
     if (m.intro && m.outro && m.intro >= m.outro) return toast("the intro has to end before the outro starts");
-    all[uri] = m;
-    store.set("marks", all);
+    next[uri] = m;
+    store.set("marks", next);
+    all = next;
     // Marking the intro mid-track must not jump; marking the outro behind us must not skip right away.
     cur = uri;
     lastAt = at;
@@ -76,10 +79,11 @@
     title: "Skip Intros: clear this track",
     run() {
       const uri = solstice.player.state()?.item?.uri;
-      const all = store.get("marks", {});
-      if (!uri || !all[uri]) return toast("no marks on this track");
-      delete all[uri];
-      store.set("marks", all);
+      const next = store.get("marks", {});
+      if (!uri || !next[uri]) return toast("no marks on this track");
+      delete next[uri];
+      store.set("marks", next);
+      all = next;
       toast("marks cleared");
     },
   });

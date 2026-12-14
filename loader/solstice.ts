@@ -139,34 +139,48 @@ const api = {
     queue: (...uris: string[]) => api.player.api.addToQueue(uris.map((uri) => ({ uri, uid: null }))),
     /**
      * Calls `fn(state)` when the track or play/pause changes. Returns an unsubscribe function.
-     * shortcut: polls getState every 500 ms; switch to Spotify's own player events once we've mapped them.
+     * shortcut: one shared 500 ms getState poll for all subscribers; switch to Spotify's player events once confirmed live.
      */
     onChange(fn: (state: any) => void): () => void {
-      let last = "";
-      let errors = 0;
-      const timer = setInterval(() => {
-        try {
-          const s = api.player.state();
-          errors = 0;
-          const key = `${s?.item?.uri}|${s?.isPaused}`;
-          if (key !== last) {
-            last = key;
-            try {
-              fn(s);
-            } catch (e) {
-              console.error("[solstice] onChange callback failed", e); // the extension's bug; keep watching
-            }
-          }
-        } catch (e) {
-          if (++errors < 5) return; // a player re-init can fail a few ticks
-          clearInterval(timer); // a broken lookup would otherwise fail twice a second forever
-          console.error("[solstice] onChange stopped", e);
-        }
-      }, 500);
-      return () => clearInterval(timer);
+      const sub = { fn, last: "" };
+      watchers.add(sub);
+      watchTimer ??= setInterval(pollWatchers, 500);
+      return () => {
+        watchers.delete(sub);
+        if (!watchers.size) clearInterval(watchTimer), (watchTimer = undefined);
+      };
     },
   },
 };
+
+// One timer for every onChange subscriber (16+ plugins), not one each.
+const watchers = new Set<{ fn: (state: any) => void; last: string }>();
+let watchTimer: ReturnType<typeof setInterval> | undefined;
+let watchErrors = 0;
+function pollWatchers() {
+  let s: any;
+  try {
+    s = api.player.state();
+    watchErrors = 0;
+  } catch (e) {
+    if (++watchErrors < 5) return; // a player re-init can fail a few ticks
+    clearInterval(watchTimer); // a broken lookup would otherwise fail twice a second forever
+    watchTimer = undefined;
+    watchers.clear();
+    console.error("[solstice] onChange stopped", e);
+    return;
+  }
+  const key = `${s?.item?.uri}|${s?.isPaused}`;
+  for (const w of watchers) {
+    if (w.last === key) continue;
+    w.last = key;
+    try {
+      w.fn(s);
+    } catch (e) {
+      console.error("[solstice] onChange callback failed", e); // the extension's bug; keep watching
+    }
+  }
+}
 
 /** Walk the React tree from Spotify's root for the context value that holds getRegistry. */
 function findPlatform(): any {
