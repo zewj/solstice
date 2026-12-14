@@ -90,7 +90,7 @@
           onClick: (close) => {
             close();
             act("add to playlist", async () => {
-              await solstice.playlists.add(select.value, uris, { after: "end" });
+              for (let i = 0; i < uris.length; i += 100) await solstice.playlists.add(select.value, uris.slice(i, i + 100), { after: "end" });
               toast(`added ${uris.length} to ${select.selectedOptions[0].textContent}`);
             });
           },

@@ -52,7 +52,6 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `compact-mode.js` | Compact mode: denser layout with shorter track rows, tighter sidebar and smaller paddings. |
 | `cover-generator.js` | Cover generator: make a 640 px cover for one of your playlists from a grid of its album art or a gradient of their colors. |
 | `credits-browser.js` | Credits browser: the playing track's credits grouped by role; click a person to open their artist page, |
-| `crossfade-per-playlist.js` | Crossfade per Playlist: remember a crossfade length for a playlist or album and use it whenever that plays; your own setting comes back elsewhere. |
 | `custom-fonts.js` | Custom fonts: use any font installed on this PC for Spotify's interface. |
 | `dead-track-detector.js` | Dead track detector: find tracks in a playlist that Spotify can no longer play, and swap in a playable copy of the same song. |
 | `decade-radio.js` | Decade radio: queues tracks from a year range, optionally narrowed to a genre (Spotify search "year:" and "genre:"). |
@@ -64,7 +63,6 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `focus-mode.js` | Focus mode: Pomodoro that plays one playlist while you work and another on breaks. |
 | `folders-plus.js` | Folders plus: makes a playlist folder and moves playlists into it by rule (name contains..., or made by me). |
 | `fullscreen-now-playing.js` | Fullscreen now playing: large cover, title, artist and progress, filling the screen Spotify is on. |
-| `gapless-enforcer.js` | Gapless Enforcer: force gapless on and crossfade and Automix off for chosen playlists, albums or "Live"/"Mix" albums. |
 | `heatmap.js` | Heatmap: when you listen, by hour of day and day of week, from the local play history (history.js). |
 | `hidden-gems.js` | Hidden gems: low-playcount album tracks from artists you already listen to (Liked Songs and History). |
 | `hide-ui.js` | Hide UI: hide parts of Spotify you don't use (podcasts, audiobooks, individual Home shelves). |
@@ -81,6 +79,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `mono-audio.js` | Mono Audio: switch Spotify's own mono downmix on or off. |
 | `never-played.js` | Never played: removes tracks you've played before (per the History plugin) from Up next. |
 | `play-counts.js` | Play counts: how often you've played what's on now, from the local play history (history.js). |
+| `playback-rules.js` | Playback rules: per playlist or album, a crossfade length or forced gapless (crossfade and Automix off); your own settings come back elsewhere. |
 | `playback-speed.js` | Playback Speed: play at 0.5x to 2x. |
 | `playlist-backup.js` | Playlist backup: export a playlist (or Liked Songs) to a JSON, CSV or plain-text file. |
 | `playlist-history.js` | Playlist history: snapshot a playlist's tracks (on demand, and again each time Spotify starts) and |

@@ -8,6 +8,7 @@
   const HOP1 = 8; // related artists around the center
   const HOP2 = 3; // new artists around each of those (one request each, so keep it small)
   const SVGNS = "http://www.w3.org/2000/svg";
+  let busy = false;
 
   async function related(uri) {
     const r = await solstice.graphql("queryArtistRelated", { uri, locale: "" });
@@ -28,7 +29,13 @@
     });
     const spread = Math.PI / (first.length * 1.6);
     for (const p of root.kids) {
-      const more = (await related(p.uri)).filter((a) => !seen.has(a.uri)).slice(0, HOP2);
+      let more;
+      try {
+        more = (await related(p.uri)).filter((a) => !seen.has(a.uri)).slice(0, HOP2);
+      } catch (e) {
+        console.warn(`[${NAME}] skipped ${p.name}`, e?.raw ?? e); // that artist just gets no outer ring
+        continue;
+      }
       more.forEach((a, j) => {
         seen.add(a.uri);
         const ang = p.ang + (j - (more.length - 1) / 2) * spread;
@@ -130,6 +137,8 @@
     title: "Artist graph: show related artists",
     keywords: "related artists web map similar",
     async run() {
+      if (busy) return toast("already working");
+      busy = true;
       try {
         const a = solstice.player.state()?.item?.artists?.[0];
         if (!a?.uri?.startsWith("spotify:artist:")) return toast("play a song first");
@@ -146,6 +155,8 @@
       } catch (e) {
         console.warn(`[${NAME}]`, e?.raw ?? e);
         toast("couldn't read related artists (Spotify changed?)");
+      } finally {
+        busy = false;
       }
     },
   });

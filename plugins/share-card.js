@@ -95,7 +95,7 @@
   function download(blob, name) {
     const a = Object.assign(document.createElement("a"), {
       href: URL.createObjectURL(blob),
-      download: `${name.replace(/[^\w.-]+/g, "_") || "track"}.png`,
+      download: `${name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_") || "track"}.png`,
     });
     document.body.append(a);
     a.click();

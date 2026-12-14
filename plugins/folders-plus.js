@@ -7,13 +7,13 @@
   const root = () => solstice.service("RootlistAPI");
 
   // getContents() nests folder children under `items`; flatten:true drops them, so walk it ourselves.
-  // Each playlist comes back with the folder it sits in.
-  function walk(items, parent = null, out = { playlists: [], folders: [] }) {
+  // Each playlist comes back with the folder it sits in and the uris of every folder above it.
+  function walk(items, parent = null, out = { playlists: [], folders: [] }, ancestors = []) {
     for (const i of items || []) {
       if (i.type === "folder") {
         out.folders.push(i);
-        walk(i.items, i, out);
-      } else if (i.type === "playlist") out.playlists.push({ ...i, parent });
+        walk(i.items, i, out, [...ancestors, i.uri]);
+      } else if (i.type === "playlist") out.playlists.push({ ...i, parent, ancestors });
     }
     return out;
   }
@@ -66,10 +66,11 @@
               console.warn("[folders-plus]", e);
               return void (f.status.textContent = "Couldn't read your library (Spotify changed?)");
             }
-            const target = tree.folders.find((x) => x.name === name);
+            const same = tree.folders.filter((x) => x.name === name);
+            const target = same[0];
             const picks = tree.playlists.filter(
               (p) =>
-                (!target || p.parent?.uri !== target.uri) &&
+                (!target || !p.ancestors.includes(target.uri)) &&
                 (!needle || (p.name || "").toLowerCase().includes(needle)) &&
                 (!f.mine.checked || p.isOwnedBySelf),
             );
@@ -77,7 +78,8 @@
             close();
             const ok = await solstice.ui.confirm(
               "Move playlists",
-              `Move ${picks.length} playlist${picks.length > 1 ? "s" : ""} into "${name}"${target ? "" : " (new folder)"}? ` +
+              `Move ${picks.length} playlist${picks.length > 1 ? "s" : ""} out of their current folders into "${name}"${target ? "" : " (new folder)"}? ` +
+                (same.length > 1 ? `${same.length} folders are named "${name}"; using the first one. ` : "") +
                 picks.slice(0, 8).map((p) => p.name).join(", ") + (picks.length > 8 ? ", …" : ""),
               "Move",
             );

@@ -55,17 +55,20 @@
     run: async () => {
       eq.setEnabledState(false);
       const id = await deviceId();
-      if (id) store.remove(`device:${id}`); // otherwise the preset comes back at next launch
+      if (id) store.remove(`device:${id}`); // otherwise the preset comes back on the next switch to this device
       toast("EQ off");
     },
   });
 
-  // Switch to the preset remembered for whichever output device is now the default (headphones, speakers...).
+  // On a device change after load, switch to the preset remembered for the new default device (headphones, speakers...).
+  // The first device seen is the baseline: Spotify already restores its own EQ at startup. No remembered preset: EQ left alone.
   let last = null;
   const check = async () => {
     const id = await deviceId();
     if (!id || id === last) return;
+    const first = last === null;
     last = id;
+    if (first) return;
     const saved = store.get(`device:${id}`, null);
     if (saved && PRESETS[saved]) apply(saved, true).catch((e) => console.warn("[eq-presets]", e));
   };

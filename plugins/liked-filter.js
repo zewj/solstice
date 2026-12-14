@@ -42,8 +42,9 @@
       const items = Array.isArray(r?.items) ? r.items : null;
       if (!items) throw oops(what, r);
       if (typeof r.totalLength === "number") total = r.totalLength;
-      if (!items.length || (out.length && items[0]?.uri && items[0].uri === firstUri)) break; // offset ignored
-      firstUri = items[0]?.uri;
+      const first = items[0]?.uid ?? items[0]?.uri; // uid: the same song can sit at offset 0 and 100
+      if (!items.length || (out.length && first && first === firstUri)) break; // offset ignored
+      firstUri = first;
       out.push(...items);
       if (total != null && out.length >= total) break; // no total: keep going until an empty page (Spotify may cap below PAGE)
     }
@@ -64,7 +65,7 @@
       ms: t.duration?.milliseconds ?? (typeof t.duration === "number" ? t.duration : null),
       addedAt: t.addedAt ? +new Date(t.addedAt) || null : null,
       explicit: !!(t.isExplicit ?? t.explicit),
-      released: relStr != null ? Date.parse(String(relStr)) || null : null,
+      released: relStr != null && !isNaN(Date.parse(String(relStr))) ? Date.parse(String(relStr)) : null, // 0 = 1970 is a real date
     };
   };
 
@@ -98,7 +99,7 @@
     }
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
-      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? true }));
+      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
     if (!list.length) throw oops("read playlists", raw);
     return list;
   }
@@ -244,7 +245,7 @@
             const r = await gql("getAlbum", { uri, locale: "", offset: 0, limit: 1 });
             const album = r?.data?.albumUnion;
             if (!album) return console.warn(`[${NAME}] getAlbum`, uri, r);
-            cache[uri] = Date.parse(album.date?.isoString) || null;
+            cache[uri] = isNaN(Date.parse(album.date?.isoString)) ? null : Date.parse(album.date?.isoString);
           } catch (e) {
             console.warn(`[${NAME}] getAlbum`, uri, e);
           }

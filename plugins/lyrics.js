@@ -46,7 +46,9 @@
     const near = withText.filter((x) => !dur || Math.abs((x.duration || 0) - dur) <= 5);
     const pool = near.length ? near : withText;
     pool.sort((a, b) => !a.syncedLyrics - !b.syncedLyrics || Math.abs(a.duration - dur) - Math.abs(b.duration - dur));
-    return toResult(pool[0]);
+    const res = toResult(pool[0]);
+    // A different length means a different cut: its timing would be wrong, so keep only the words.
+    return near.length ? res : { ...res, synced: null };
   }
 
   const inflight = new Map();

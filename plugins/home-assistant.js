@@ -10,7 +10,7 @@
   const hookUrl = (base, id) => {
     try {
       const u = new URL(base);
-      if (!["http:", "https:"].includes(u.protocol) || !id) return null;
+      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || !id) return null;
       return `${u.origin}/api/webhook/${encodeURIComponent(id)}`;
     } catch {
       return null;
@@ -63,7 +63,7 @@
       l.append(i);
       return [l, i];
     };
-    const [baseL, base] = input("Home Assistant address", cfg.base, "http://192.168.1.20:8123");
+    const [baseL, base] = input("Home Assistant address", cfg.base, "https://example.ui.nabu.casa");
     const [idL, id] = input("Webhook ID", cfg.id, "spotify_now_playing");
     baseL.style.marginTop = "0";
 
@@ -84,7 +84,7 @@
     note.textContent =
       "In Home Assistant, add an automation with a Webhook trigger using this ID. Event, title, artist, album and uri " +
       "arrive as {{ trigger.query.title }} etc. Spotify can't read Home Assistant's reply, so check the automation's trace. " +
-      "Use https, or a plain http LAN IP address (public http addresses are blocked). The webhook ID works like a password and is kept " +
+      "Use your Home Assistant's https address, such as Nabu Casa or your own certificate; plain http only works for localhost. The webhook ID works like a password and is kept " +
       "in Spotify's localStorage as plain text.";
     const status = document.createElement("p");
     status.setAttribute("role", "status");
@@ -93,7 +93,7 @@
     body.append(baseL, idL, set, note, status);
 
     const url = () => hookUrl(base.value.trim(), id.value.trim());
-    const invalid = () => (status.textContent = "Enter an http(s) address and a webhook ID.");
+    const invalid = () => (status.textContent = "Enter an http(s) address (without a user:password@ part) and a webhook ID.");
     solstice.ui.dialog({
       title: "Home Assistant",
       body,

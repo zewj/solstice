@@ -1,5 +1,6 @@
 // Playlist sorter: sort one of your playlists by release date, date added, title, artist or duration.
 //   Palette: "Playlist sorter: sort a playlist" (makes a sorted copy, or reorders the playlist in place)
+//            "Playlist sorter: undo last in-place sort"
 (async () => {
   await solstice.ready;
 
@@ -41,8 +42,9 @@
       const items = Array.isArray(r?.items) ? r.items : null;
       if (!items) throw oops(what, r);
       if (typeof r.totalLength === "number") total = r.totalLength;
-      if (!items.length || (out.length && items[0]?.uri && items[0].uri === firstUri)) break; // offset ignored
-      firstUri = items[0]?.uri;
+      const first = items[0]?.uid ?? items[0]?.uri; // uid: the same song can sit at offset 0 and 100
+      if (!items.length || (out.length && first && first === firstUri)) break; // offset ignored
+      firstUri = first;
       out.push(...items);
       if (total != null && out.length >= total) break; // no total: keep going until an empty page (Spotify may cap below PAGE)
     }
@@ -63,7 +65,7 @@
       ms: t.duration?.milliseconds ?? (typeof t.duration === "number" ? t.duration : null),
       addedAt: t.addedAt ? +new Date(t.addedAt) || null : null,
       explicit: !!(t.isExplicit ?? t.explicit),
-      released: relStr != null ? Date.parse(String(relStr)) || null : null,
+      released: relStr != null && !isNaN(Date.parse(String(relStr))) ? Date.parse(String(relStr)) : null, // 0 = 1970 is a real date
     };
   };
 
@@ -97,7 +99,7 @@
     }
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
-      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? true }));
+      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
     if (!list.length) throw oops("read playlists", raw);
     return list;
   }
@@ -243,7 +245,7 @@
             const r = await gql("getAlbum", { uri, locale: "", offset: 0, limit: 1 });
             const album = r?.data?.albumUnion;
             if (!album) return console.warn(`[${NAME}] getAlbum`, uri, r);
-            cache[uri] = Date.parse(album.date?.isoString) || null;
+            cache[uri] = isNaN(Date.parse(album.date?.isoString)) ? null : Date.parse(album.date?.isoString);
           } catch (e) {
             console.warn(`[${NAME}] getAlbum`, uri, e);
           }
@@ -307,16 +309,55 @@
       }
 
       if (tracks.some((t) => !t.uid)) throw oops("reorder (Spotify gave no track uids); try a sorted copy", tracks[0]);
+      const ok = await solstice.ui.confirm(
+        "Reorder this playlist?",
+        `This reorders "${name}" itself (${sorted.length} tracks), not a copy. You can undo it from the palette: "${NAME}: undo last in-place sort".`,
+        "Reorder",
+      );
+      if (!ok) return;
+      if (!save(`undo:${v.uri}`, tracks.map(({ uri, uid }) => ({ uri, uid })))) return;
       solstice.ui.toast(`${NAME}: reordering ${sorted.length} tracks…`);
-      // Chain from the back: each track goes right before its successor, ending in full sorted order.
-      for (let i = sorted.length - 2; i >= 0; i--) {
-        const { uri, uid } = sorted[i];
-        const next = sorted[i + 1];
-        await solstice.playlists.move(v.uri, [{ uri, uid }], { before: { uri: next.uri, uid: next.uid } });
-      }
+      await reorder(v.uri, sorted);
       const after = (await readTracks(v.uri)).map((t) => t.uri).join();
       if (after !== sorted.map((t) => t.uri).join()) throw oops("confirm the new order; try a sorted copy", after);
       solstice.ui.toast(`${NAME}: sorted "${name}" by ${what}`);
+    }),
+  });
+
+  // Chain from the back: each track goes right before its successor, ending in full target order.
+  async function reorder(uri, order) {
+    const n = order.length - 1;
+    let i = n - 1;
+    try {
+      for (; i >= 0; i--) {
+        const next = order[i + 1];
+        await solstice.playlists.move(uri, [{ uri: order[i].uri, uid: order[i].uid }], { before: { uri: next.uri, uid: next.uid } });
+      }
+    } catch (e) {
+      throw oops(`finish reordering (moved ${n - 1 - i} of ${n})`, e);
+    }
+  }
+
+  solstice.commands.register({
+    id: "playlist-sorter.undo",
+    title: "Playlist sorter: undo last in-place sort",
+    keywords: "revert restore order",
+    run: safe(async () => {
+      const keys = (await listPlaylists()).filter((p) => p.owned && store.get(`undo:${p.uri}`, null));
+      if (!keys.length) return solstice.ui.toast(`${NAME}: nothing to undo`);
+      const v = await form("Undo in-place sort", [{ key: "uri", label: "Playlist", options: keys.map((p) => [p.uri, p.name]) }], "Restore order");
+      if (!v) return;
+      const order = store.get(`undo:${v.uri}`, null);
+      const now = new Set((await readTracks(v.uri)).map((t) => t.uid));
+      // Tracks added or removed since the sort: their uids no longer line up, so replaying could misplace rows.
+      if (!order || order.length !== now.size || order.some((t) => !now.has(t.uid)))
+        return solstice.ui.toast(`${NAME}: the playlist changed since the sort; can't restore the old order`);
+      solstice.ui.toast(`${NAME}: restoring ${order.length} tracks…`);
+      await reorder(v.uri, order);
+      const after = (await readTracks(v.uri)).map((t) => t.uid).join();
+      if (after !== order.map((t) => t.uid).join()) throw oops("confirm the restored order (undo kept, try again)", after);
+      store.remove(`undo:${v.uri}`);
+      solstice.ui.toast(`${NAME}: restored the old order`);
     }),
   });
 })();

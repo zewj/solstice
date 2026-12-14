@@ -42,8 +42,9 @@
       const items = Array.isArray(r?.items) ? r.items : null;
       if (!items) throw oops(what, r);
       if (typeof r.totalLength === "number") total = r.totalLength;
-      if (!items.length || (out.length && items[0]?.uri && items[0].uri === firstUri)) break; // offset ignored
-      firstUri = items[0]?.uri;
+      const first = items[0]?.uid ?? items[0]?.uri; // uid: the same song can sit at offset 0 and 100
+      if (!items.length || (out.length && first && first === firstUri)) break; // offset ignored
+      firstUri = first;
       out.push(...items);
       if (total != null && out.length >= total) break; // no total: keep going until an empty page (Spotify may cap below PAGE)
     }
@@ -64,7 +65,7 @@
       ms: t.duration?.milliseconds ?? (typeof t.duration === "number" ? t.duration : null),
       addedAt: t.addedAt ? +new Date(t.addedAt) || null : null,
       explicit: !!(t.isExplicit ?? t.explicit),
-      released: relStr != null ? Date.parse(String(relStr)) || null : null,
+      released: relStr != null && !isNaN(Date.parse(String(relStr))) ? Date.parse(String(relStr)) : null, // 0 = 1970 is a real date
     };
   };
 
@@ -98,7 +99,7 @@
     }
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
-      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? true }));
+      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
     if (!list.length) throw oops("read playlists", raw);
     return list;
   }
@@ -235,6 +236,8 @@
       .replace(/\s+-\s+.*$/, "")
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
+  // Same base() but different full title = the suffix base() strips differs (Live, Remix, Remaster, Acoustic...).
+  const clean = (s) => String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
   /** A playable track with the same base title and first artist, or null. */
   async function findReplacement(t) {
@@ -294,7 +297,13 @@
       }
       const intro = `${dead.length} dead. Tick the ones to replace (the copy goes where the dead one was).` +
         (lines.length ? ` Not replaceable: ${lines.join("; ")}.` : "");
-      const pick = checkBody(intro, found.map(({ n, rep }) => ({ text: `${label(n)} → ${rep.name} (${rep.album})` })));
+      const pick = checkBody(
+        intro,
+        found.map(({ n, rep }) => {
+          const other = clean(rep.name) !== clean(n.name);
+          return { text: `${label(n)} → ${rep.name} (${rep.album})${other ? " (different version)" : ""}`, checked: !other };
+        }),
+      );
       solstice.ui.dialog({
         title: "Replace dead tracks",
         body: pick.el,
@@ -308,10 +317,19 @@
               close();
               if (!chosen.length) return;
               safe(async () => {
+                if (chosen.some(({ n }) => !n.uid)) throw oops("replace safely (Spotify gave no track uids)", chosen);
+                let k = 0;
                 for (const { n, rep } of chosen) {
-                  if (!n.uid) throw oops("replace safely (Spotify gave no track uids)", n);
-                  await solstice.playlists.add(v.uri, [rep.uri], { after: { uri: n.uri, uid: n.uid } });
-                  await removeRows(v.uri, [n]);
+                  let added = false;
+                  try {
+                    await solstice.playlists.add(v.uri, [rep.uri], { after: { uri: n.uri, uid: n.uid } });
+                    added = true;
+                    await removeRows(v.uri, [n]);
+                  } catch (e) {
+                    const stuck = added ? `; the replacement for "${n.name}" was added but the dead original row is still there` : "";
+                    throw oops(`replace them all (replaced ${k} of ${chosen.length}${stuck})`, e);
+                  }
+                  k++;
                 }
                 solstice.ui.toast(`${NAME}: replaced ${chosen.length} track${chosen.length > 1 ? "s" : ""}`);
               })();

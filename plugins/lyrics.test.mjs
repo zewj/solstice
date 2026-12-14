@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 
 const mem = new Map();
 const fetched = [];
+let reply = null; // per-test fetch answer; null = the default exact match
 const window = { addEventListener() {}, dispatchEvent() {} };
 const ctx = {
   console,
@@ -12,6 +13,7 @@ const ctx = {
   window,
   fetch: async (url) => {
     fetched.push(url);
+    if (reply) return reply(url);
     return { ok: true, status: 200, json: async () => ({ syncedLyrics: "[00:01.50]one\n[00:03.123][00:09.00]two\n[ar:x]", plainLyrics: "one\ntwo" }) };
   },
   solstice: {
@@ -46,8 +48,24 @@ assert.equal(fetched.length, 1, "second get is served from the cache");
 mem.set("lyrics.custom:spotify:track:a", JSON.stringify({ synced: [{ ms: 5, text: "mine" }], plain: "mine" }));
 assert.equal((await get(item)).synced[0].text, "mine", "own timing wins");
 
+// No exact match and no search result within 5 s of the track: words only, never another cut's timing.
+reply = (url) =>
+  url.includes("/api/get")
+    ? { ok: false, status: 404 }
+    : { ok: true, status: 200, json: async () => [{ duration: 260, syncedLyrics: "[00:01.00]far", plainLyrics: "far" }] };
+const far = await get({ ...item, uri: "spotify:track:far" });
+assert.equal(far.synced, null, "off-length result gives no timing");
+assert.equal(far.plain, "far");
+assert.equal(JSON.parse(mem.get("lyrics.cache"))["spotify:track:far"].synced, null, "and none is cached");
+reply = (url) =>
+  url.includes("/api/get")
+    ? { ok: false, status: 404 }
+    : { ok: true, status: 200, json: async () => [{ duration: 203, syncedLyrics: "[00:01.00]near", plainLyrics: "near" }] };
+assert.equal((await get({ ...item, uri: "spotify:track:near" })).synced[0].text, "near", "within 5 s keeps timing");
+
 const { kana, hangul, lines } = window.solsticeRomanize;
-const ja = { こんにちは: "konnichiha", きょう: "kyou", がっこう: "gakkou", ちょっと: "chotto", コーヒー: "koohii", ティー: "tii", しんや: "shin'ya", ジェット: "jetto" };
+const ja = { こんにちは: "konnichiha", きょう: "kyou", がっこう: "gakkou", ちょっと: "chotto", コーヒー: "koohii", ティー: "tii", しんや: "shin'ya", ジェット: "jetto",
+  デュエット: "dyuetto", フューチャー: "fyuuchaa", ティ: "ti", ファン: "fan", ねぇ: "nee", しゃ: "sha" };
 for (const [k, v] of Object.entries(ja)) assert.equal(kana(k), v, k);
 const ko = { 안녕하세요: "annyeonghaseyo", 사랑해: "saranghae", 한국어: "hangugeo", 서울: "seoul", 많이: "mani", 실례: "sillye" };
 for (const [k, v] of Object.entries(ko)) assert.equal(hangul(k), v, k);

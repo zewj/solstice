@@ -8,10 +8,29 @@
   const oops = (what, raw) => Object.assign(new Error(what), { what, raw });
   const ARTISTS = 8; // artists sampled per run
   const ALBUMS = 2; // albums read per artist
-  const LIKED_READ = 300;
+  const PAGE = 100;
 
   const getAlbum = (uri) => solstice.graphql("getAlbum", { uri, locale: "", offset: 0, limit: 50 });
   const pick = (arr, k) => [...arr].sort(() => Math.random() - 0.5).slice(0, k);
+
+  // All of Liked Songs, page by page (same guards as auto-archive's readAll).
+  async function readLiked() {
+    const out = [];
+    let total = null;
+    let firstUri;
+    for (;;) {
+      const r = await solstice.library.getTracks({ offset: out.length, limit: PAGE });
+      const items = Array.isArray(r?.items) ? r.items : null;
+      if (!items) throw oops("read Liked Songs", r);
+      if (typeof r.totalLength === "number") total = r.totalLength;
+      const first = items[0]?.uid ?? items[0]?.uri; // uid: the same song can sit at offset 0 and 100
+      if (!items.length || (out.length && first && first === firstUri)) break; // offset ignored
+      firstUri = first;
+      out.push(...items);
+      if (total != null && out.length >= total) break; // no total: keep going until an empty page
+    }
+    return out.filter(Boolean);
+  }
 
   async function sources() {
     const counts = new Map();
@@ -22,9 +41,7 @@
       known.add(p?.uri);
       (p?.artistUris ?? []).forEach(bump);
     }
-    const liked = await solstice.library.getTracks({ offset: 0, limit: LIKED_READ });
-    if (!Array.isArray(liked?.items)) throw oops("read Liked Songs", liked);
-    for (const t of liked.items) {
+    for (const t of await readLiked()) {
       known.add(t?.uri);
       (t?.artists ?? []).forEach((a) => bump(a?.uri));
     }
@@ -37,22 +54,61 @@
     const { artists, known } = await sources();
     if (!artists.length) return null;
     const found = [];
+    let ok = 0;
+    let lastErr;
+    // One failed artist or album is skipped; only when every request failed does the run fail.
+    const tryRead = async (fn) => {
+      try {
+        await fn();
+        ok++;
+      } catch (e) {
+        lastErr = e;
+        console.warn(`[${NAME}] skipped`, e?.what ?? "", e?.raw ?? e);
+      }
+    };
     for (const artist of artists) {
-      const d = await solstice.graphql("queryArtistDiscographyAll", { uri: artist, offset: 0, limit: 30, order: "DATE_DESC" });
-      const releases = d?.data?.artistUnion?.discography?.all?.items;
-      if (!Array.isArray(releases)) throw oops("read an artist's albums", d);
-      const albums = releases.map((r) => r?.releases?.items?.[0]).filter((r) => r?.uri && r.type !== "SINGLE");
+      let albums = [];
+      await tryRead(async () => {
+        const d = await solstice.graphql("queryArtistDiscographyAll", { uri: artist, offset: 0, limit: 30, order: "DATE_DESC" });
+        const releases = d?.data?.artistUnion?.discography?.all?.items;
+        if (!Array.isArray(releases)) throw oops("read an artist's albums", d);
+        albums = releases.map((r) => r?.releases?.items?.[0]).filter((r) => r?.uri && r.type !== "SINGLE");
+      });
       for (const al of pick(albums, ALBUMS)) {
-        const a = await getAlbum(al.uri);
-        const tracks = a?.data?.albumUnion?.tracksV2?.items;
-        if (!Array.isArray(tracks)) throw oops("read an album", a);
-        for (const { track: t } of tracks) {
-          const plays = Number(t?.playcount); // a string in GraphQL
-          if (t?.uri && Number.isFinite(plays) && plays < threshold && !known.has(t.uri)) found.push(t.uri);
-        }
+        await tryRead(async () => {
+          const a = await getAlbum(al.uri);
+          const tracks = a?.data?.albumUnion?.tracksV2?.items;
+          if (!Array.isArray(tracks)) throw oops("read an album", a);
+          for (const { track: t } of tracks) {
+            const plays = Number(t?.playcount); // a string in GraphQL; missing means unknown, not zero
+            if (t?.uri && t?.playcount != null && Number.isFinite(plays) && plays < threshold && !known.has(t.uri)) found.push(t.uri);
+          }
+        });
       }
     }
+    if (!ok && lastErr) throw lastErr;
     return pick([...new Set(found)], n);
+  }
+
+  let busy = false;
+
+  // If adding the tracks fails, remove the empty playlist again so it doesn't litter the sidebar.
+  async function saveAsPlaylist(title, uris) {
+    const pl = await solstice.service("RootlistAPI").createPlaylist(title, { before: "start" }, true);
+    if (typeof pl !== "string") throw oops("create the playlist", pl);
+    try {
+      await solstice.playlists.add(pl, uris, { after: "end" });
+    } catch (e) {
+      let removed = true;
+      try {
+        await solstice.service("RootlistAPI").remove([{ uri: pl }]);
+      } catch (e2) {
+        removed = false;
+        console.warn(`[${NAME}] remove empty playlist`, e2);
+      }
+      throw oops(`add the tracks; ${removed ? "removed the empty playlist" : "an empty playlist was left behind"}`, e);
+    }
+    toast(`saved ${uris.length} tracks`);
   }
 
   function field(label, input) {
@@ -79,23 +135,23 @@
       body.append(note, field("Fewer plays than", threshold), field("How many tracks", count), field("Playlist name (for Save)", name));
       const go = (save) => async (close) => {
         close();
+        if (busy) return toast("already working");
+        busy = true;
         try {
           toast("digging…");
           const uris = await gems(Number(threshold.value) || 1000000, Math.min(100, Math.max(1, Math.round(Number(count.value) || 25))));
           if (!uris) return toast("like some songs first, so it knows which artists you listen to");
           if (!uris.length) return toast("nothing under that play count this time; raise it or try again");
-          if (save) {
-            const pl = await solstice.service("RootlistAPI").createPlaylist(name.value.trim() || "Hidden gems", { before: "start" }, true);
-            if (typeof pl !== "string") throw oops("create the playlist", pl);
-            await solstice.playlists.add(pl, uris, { after: "end" });
-            toast(`saved ${uris.length} tracks`);
-          } else {
+          if (save) await saveAsPlaylist(name.value.trim() || "Hidden gems", uris);
+          else {
             await solstice.player.queue(...uris);
             toast(`queued ${uris.length} tracks`);
           }
         } catch (e) {
           console.warn(`[${NAME}]`, e?.what ?? "", e?.raw ?? e);
           toast(`couldn't ${e?.what ?? "finish"} (Spotify changed?)`);
+        } finally {
+          busy = false;
         }
       };
       solstice.ui.dialog({

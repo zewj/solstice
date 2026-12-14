@@ -120,7 +120,7 @@
           const k = norm(`${x.trackName}|${x.artistName}`);
           return !seen.has(k) && seen.add(k);
         })
-        .map((h) => ({ h, line: String(h.plainLyrics || "").split(/\r?\n/).find((l) => norm(l).includes(words))?.trim() }))
+        .map((h) => ({ h, line: String(h.plainLyrics || "").split(/\r?\n/).find((l) => words && norm(l).includes(words))?.trim() }))
         .sort((a, b) => !a.line - !b.line)
         .slice(0, 10);
       if (lr.status === "rejected") console.warn("[lyrics-search]", lr.reason);

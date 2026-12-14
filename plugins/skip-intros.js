@@ -21,12 +21,15 @@
     const uri = s?.item?.uri;
     if (typeof s?.positionAsOfTimestamp !== "number") return;
     const at = pos(s);
-    // A new track, or the same one starting over (repeat), is a new play.
-    if (uri !== cur || (at < 1500 && lastAt > 5000)) {
+    let prev = lastAt;
+    lastAt = at;
+    // A new track, or the same one starting over from its end (repeat), is a new play. A manual rewind to 0:00 is not.
+    const dur = s.item?.duration?.milliseconds ?? (typeof s.item?.duration === "number" ? s.item.duration : 0);
+    if (uri !== cur || (at < 1500 && dur && prev >= dur - 3000)) {
       cur = uri;
+      prev = at;
       introDone = outroDone = false;
     }
-    lastAt = at;
     const m = uri && marks(uri);
     if (!m || s.isPaused) return;
     if (m.intro && !introDone) {
@@ -34,7 +37,8 @@
       // Only right after the track starts; a seek back into the intro later is your choice.
       if (at < Math.min(m.intro, 5000)) solstice.player.seek(m.intro);
     }
-    if (m.outro && !outroDone && at >= m.outro) {
+    // Only when normal playback crosses the mark (one tick-sized step), so scrubbing into or past the outro doesn't skip.
+    if (m.outro && !outroDone && prev < m.outro && at >= m.outro && at - prev < 2000) {
       outroDone = true;
       solstice.player.next();
     }

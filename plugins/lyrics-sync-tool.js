@@ -1,6 +1,6 @@
 // Lyrics sync tool: time your own lyrics line by line while the song plays, save them for Lyrics and Karaoke, export .lrc.
 //   Palette: "Lyrics sync tool: time lyrics for this track", "Lyrics sync tool: delete my timing for this track"
-// Press Stamp (or Space anywhere in the dialog outside the text box) as each line starts.
+// Press Stamp (or Space anywhere in the dialog outside the text box and buttons) as each line starts.
 (async () => {
   await solstice.ready;
   const store = solstice.storage("lyrics"); // same namespace lyrics.js reads "custom:<uri>" from
@@ -43,8 +43,12 @@
     let times = [];
 
     const draw = () => {
+      const prev = lines;
       lines = text.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      times = times.slice(0, lines.length);
+      // Times belong to line positions: from the first changed line on, they no longer fit.
+      let same = 0;
+      while (same < times.length && lines[same] === prev[same]) same++;
+      times = times.slice(0, same);
       list.replaceChildren(
         ...lines.map((l, i) => {
           const li = el("li", {}, `display:flex;gap:12px;padding:2px 0;color:${i === times.length ? "var(--text-base,#fff)" : "var(--text-subdued,#b3b3b3)"}`);
@@ -86,13 +90,14 @@
     // Capture on window: Spotify's own Space (play/pause) handler must not see this key while the dialog has it.
     const onKey = (e) => {
       if (e.key !== " " || !dlg.el.contains(e.target)) return;
-      if (e.target === text) return e.stopPropagation(); // typing a space: keep it, but not as play/pause
+      // Space in the text box or on a button does its usual thing (a space, a click), just not play/pause.
+      if (e.target.matches?.("button, input, textarea")) return e.stopPropagation();
       e.preventDefault();
       e.stopPropagation();
       if (e.type === "keydown" && !e.repeat) doStamp();
     };
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("keyup", onKey, true); // keyup would otherwise click a focused button a second time
+    window.addEventListener("keyup", onKey, true);
 
     const dlg = solstice.ui.dialog({
       title: "Time your own lyrics",
@@ -113,8 +118,11 @@
         {
           label: "Save for this track",
           primary: true,
-          onClick(close) {
+          async onClick(close) {
             if (!times.length) return toast("stamp at least one line first");
+            const old = store.get(`custom:${uri}`, null)?.synced?.length || 0;
+            if (old > times.length && !(await solstice.ui.confirm("Replace saved timing?",
+              `The saved timing for this track has ${old} timed lines; this one has ${times.length}.`, "Replace"))) return;
             try {
               store.set(`custom:${uri}`, { synced: synced(), plain: lines.join("\n") });
             } catch (e) {

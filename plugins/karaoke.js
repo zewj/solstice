@@ -4,7 +4,7 @@
 (async () => {
   await solstice.ready;
 
-  const memo = new Map(); // fallback only, when lyrics.js is disabled: one request per track per session
+  const memo = new Map(); // fallback only, when lyrics.js is disabled: one request per track, last 20 tracks
   function getLyrics(item) {
     if (window.solsticeLyrics) return window.solsticeLyrics.get(item);
     const custom = solstice.storage("lyrics").get(`custom:${item.uri}`, null);
@@ -27,6 +27,7 @@
         });
       p.catch(() => memo.delete(item.uri)); // a network error may be retried next time
       memo.set(item.uri, p);
+      if (memo.size > 20) memo.delete(memo.keys().next().value); // oldest first
     }
     return memo.get(item.uri);
   }

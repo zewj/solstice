@@ -7,11 +7,21 @@
   const EVENTS = { start: "Track starts", pause: "Pause", resume: "Resume" };
   const toast = (t) => solstice.ui.toast(`${NAME}: ${t}`);
 
-  const isHttp = (s) => {
+  // Why a URL can't be used, or "" if it can. Credentials in a URL would end up in logs and the Network panel.
+  const problem = (s) => {
     try {
-      return ["http:", "https:"].includes(new URL(s).protocol);
+      const u = new URL(s);
+      if (!["http:", "https:"].includes(u.protocol)) return "not an http(s) URL";
+      return u.username || u.password ? "remove the user:password@ part (put a token in the path or query instead)" : "";
     } catch {
-      return false;
+      return "not an http(s) URL";
+    }
+  };
+  const host = (s) => {
+    try {
+      return new URL(s).host;
+    } catch {
+      return s; // not a URL, so there's no credential to hide
     }
   };
 
@@ -34,7 +44,8 @@
 
   function send(event, s) {
     if (!store.get("events", { start: true, pause: true, resume: true })[event]) return;
-    for (const url of store.get("urls", [])) post(url, payload(event, s)).catch((e) => console.warn(`[webhooks] ${url}`, e));
+    for (const url of store.get("urls", []).filter((u) => !problem(u)))
+      post(url, payload(event, s)).catch((e) => console.warn(`[webhooks] ${host(url)}`, e));
   }
 
   // Re-injecting the file must not leave the old watcher running.
@@ -97,14 +108,14 @@
     note.style.cssText = "color:var(--text-subdued,#b3b3b3);font-size:13px;margin:12px 0 0";
     note.textContent =
       "Events are sent as a JSON body with Content-Type text/plain and no-cors, so Spotify can't read the replies. " +
-      "Plain http works for localhost and should for LAN IP addresses; public sites need https. A test may arrive twice at servers without CORS.";
+      "Use https; plain http only works for localhost (Spotify blocks it to LAN and public addresses). A test may arrive twice at servers without CORS.";
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.style.cssText = "margin:12px 0 0;white-space:pre-wrap";
     body.append(label, set, note, status);
 
     const read = () => area.value.split("\n").map((s) => s.trim()).filter(Boolean);
-    const bad = () => read().filter((u) => !isHttp(u));
+    const bad = () => read().filter(problem).map((u) => `${host(u)}: ${problem(u)}`);
     solstice.ui.dialog({
       title: "Webhooks",
       body,
@@ -113,7 +124,7 @@
         {
           label: "Send test",
           onClick: async () => {
-            if (bad().length) return void (status.textContent = `Not an http(s) URL: ${bad().join(", ")}`);
+            if (bad().length) return void (status.textContent = `Can't use: ${bad().join("; ")}`);
             if (!read().length) return void (status.textContent = "Add a URL first.");
             status.textContent = "Sending…";
             const lines = await Promise.all(read().map(async (u) => `${u}: ${await test(u)}`));
@@ -125,7 +136,7 @@
           label: "Save",
           primary: true,
           onClick: (close) => {
-            if (bad().length) return void (status.textContent = `Not an http(s) URL: ${bad().join(", ")}`);
+            if (bad().length) return void (status.textContent = `Can't use: ${bad().join("; ")}`);
             store.set("urls", read());
             store.set("events", Object.fromEntries(boxes.map(([k, c]) => [k, c.checked])));
             close();

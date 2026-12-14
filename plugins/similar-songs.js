@@ -36,7 +36,17 @@
     const artists = related.map((a) => a?.uri).filter(Boolean).slice(0, MAX_ARTISTS);
     if (includeOwn) artists.unshift(own);
     const lists = [];
-    for (const a of artists) lists.push(await topTracks(a)); // one at a time: Spotify rate-limits bursts
+    let lastErr;
+    for (const a of artists) {
+      // One at a time: Spotify rate-limits bursts. A failed artist is skipped.
+      try {
+        lists.push(await topTracks(a));
+      } catch (e) {
+        lastErr = e;
+        console.warn(`[${NAME}] skipped ${a}`, e?.what ?? "", e?.raw ?? e);
+      }
+    }
+    if (!lists.length && lastErr) throw lastErr;
     const skip = skipPlayed ? playedUris() : new Set();
     skip.add(item.uri);
     const out = [];
@@ -47,6 +57,27 @@
         if (u && !skip.has(u) && out.length < n) out.push(u), skip.add(u);
       }
     return out;
+  }
+
+  let busy = false;
+
+  // If adding the tracks fails, remove the empty playlist again so it doesn't litter the sidebar.
+  async function saveAsPlaylist(title, uris) {
+    const pl = await solstice.service("RootlistAPI").createPlaylist(title, { before: "start" }, true);
+    if (typeof pl !== "string") throw oops("create the playlist", pl);
+    try {
+      await solstice.playlists.add(pl, uris, { after: "end" });
+    } catch (e) {
+      let removed = true;
+      try {
+        await solstice.service("RootlistAPI").remove([{ uri: pl }]);
+      } catch (e2) {
+        removed = false;
+        console.warn(`[${NAME}] remove empty playlist`, e2);
+      }
+      throw oops(`add the tracks; ${removed ? "removed the empty playlist" : "an empty playlist was left behind"}`, e);
+    }
+    toast(`saved ${uris.length} tracks`);
   }
 
   function field(label, input) {
@@ -80,23 +111,23 @@
       );
       const go = (save) => async (close) => {
         close();
+        if (busy) return toast("already working");
+        busy = true;
         try {
           const n = Math.min(100, Math.max(1, Math.round(Number(count.value) || 30)));
           toast("finding tracks…");
           const uris = await build(item, n, own.checked, skip.checked);
           if (!uris.length) return toast("no new tracks found");
-          if (save) {
-            const pl = await solstice.service("RootlistAPI").createPlaylist(name.value.trim() || `Radio: ${item.name}`, { before: "start" }, true);
-            if (typeof pl !== "string") throw oops("create the playlist", pl);
-            await solstice.playlists.add(pl, uris, { after: "end" });
-            toast(`saved ${uris.length} tracks`);
-          } else {
+          if (save) await saveAsPlaylist(name.value.trim() || `Radio: ${item.name}`, uris);
+          else {
             await solstice.player.queue(...uris);
             toast(`queued ${uris.length} tracks`);
           }
         } catch (e) {
           console.warn(`[${NAME}]`, e?.what ?? "", e?.raw ?? e);
           toast(`couldn't ${e?.what ?? "build the radio"} (Spotify changed?)`);
+        } finally {
+          busy = false;
         }
       };
       solstice.ui.dialog({

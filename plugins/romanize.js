@@ -44,12 +44,13 @@
         out += c;
         continue;
       }
-      if (next && SMALL_Y.includes(next) && r.endsWith("i") && r.length > 1) {
+      if (next && SMALL_Y.includes(next) && r.length > 1) {
         const y = KANA[next];
         r = /^(sh|ch|j)/.test(r) ? r.slice(0, -1) + y.slice(1) : r.slice(0, -1) + y;
         i++;
-      } else if (next && SMALL_V.includes(next) && r.length > 0) {
-        r = r === "u" ? "w" + KANA[next] : r.slice(0, -1) + KANA[next]; // ファ fa, ティ ti, ウィ wi
+      } else if (next && SMALL_V.includes(next)) {
+        const v = KANA[next];
+        r = r.endsWith(v) ? r + v : r === "u" ? "w" + v : r.slice(0, -1) + v; // ねぇ nee, ファ fa, ティ ti, ウィ wi
         i++;
       }
       if (geminate) r = (r.startsWith("ch") ? "t" : r[0].match(/[aeioun]/) ? "" : r[0]) + r;
