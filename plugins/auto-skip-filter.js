@@ -28,7 +28,8 @@
       if (!item?.uri || s.isPaused || item.uri === lastUri) return;
       lastUri = item.uri;
       const r = rules();
-      const why = r.on && reason(item, r);
+      // Tracks only: never skip podcast episodes or ads.
+      const why = r.on && item.uri.startsWith("spotify:track:") && reason(item, r);
       if (!why) return void (streak = 0);
       if (++streak > 10) {
         streak = 0;
@@ -86,7 +87,7 @@
             primary: true,
             onClick(close) {
               store.set("rules", {
-                on: true,
+                on: rules().on,
                 title: title.value,
                 artist: artist.value,
                 explicit: explicit.checked,
@@ -95,7 +96,7 @@
               });
               lastUri = null; // re-check the current track against the new rules on the next change
               close();
-              toast("rules saved, filter on");
+              toast(`rules saved, filter ${rules().on ? "on" : "off"}`);
             },
           },
         ],

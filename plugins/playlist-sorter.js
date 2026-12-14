@@ -100,7 +100,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -282,6 +283,7 @@
     keywords: "order release date added title artist duration",
     run: safe(async () => {
       const lists = (await listPlaylists()).filter((p) => p.owned);
+      if (!lists.length) return solstice.ui.toast(`${NAME}: no playlists yet`);
       const v = await form(
         "Sort a playlist",
         [

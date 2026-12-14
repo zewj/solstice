@@ -12,17 +12,19 @@
   async function apply(uri) {
     const off = store.get("offsets", {})[uri] ?? 0;
     let base = store.get("base", null);
-    if (base == null && off) {
-      base = Number(await solstice.playback.getVolume());
-      if (!(base >= 0 && base <= 1)) {
-        console.warn("[volume-per-track] getVolume returned", base);
-        return toast("couldn't read the volume (Spotify changed?)");
-      }
+    if (base == null && !off) return;
+    const now = Number(await solstice.playback.getVolume());
+    if (!(now >= 0 && now <= 1)) {
+      console.warn("[volume-per-track] getVolume returned", now);
+      return toast("couldn't read the volume (Spotify changed?)");
     }
-    if (base == null) return;
-    await solstice.playback.setVolume(clamp(base + off));
-    if (off) store.set("base", base);
-    else store.remove("base");
+    // You changed the volume yourself since we set it: shift your normal by the same amount, keep the offset undoable.
+    if (base != null) base = clamp(base + now - store.get("applied", now));
+    else base = now;
+    const vol = clamp(base + off);
+    if (off) store.set("base", base), store.set("applied", vol);
+    else store.remove("base"), store.remove("applied");
+    await solstice.playback.setVolume(vol);
   }
 
   solstice.player.onChange((s) => {

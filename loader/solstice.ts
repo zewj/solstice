@@ -92,6 +92,7 @@ const api = {
         const m = Function.prototype.toString.call(api.require!.m[id]).match(re);
         if (m) op = [m[1], m[2]];
       }
+      if (op) ((window as any).solsticeGql ||= {})[name] = op; // scan once per name
     }
     if (!op) throw new Error(`solstice: no GraphQL operation named ${name}`);
     return platform.getGraphQLLoader()({ name, operation: op[0], sha256Hash: op[1], value: null }, variables);
@@ -142,9 +143,11 @@ const api = {
      */
     onChange(fn: (state: any) => void): () => void {
       let last = "";
+      let errors = 0;
       const timer = setInterval(() => {
         try {
           const s = api.player.state();
+          errors = 0;
           const key = `${s?.item?.uri}|${s?.isPaused}`;
           if (key !== last) {
             last = key;
@@ -155,7 +158,8 @@ const api = {
             }
           }
         } catch (e) {
-          clearInterval(timer); // a broken lookup would otherwise rescan every module twice a second
+          if (++errors < 5) return; // a player re-init can fail a few ticks
+          clearInterval(timer); // a broken lookup would otherwise fail twice a second forever
           console.error("[solstice] onChange stopped", e);
         }
       }, 500);
@@ -209,12 +213,7 @@ function dismiss(el: HTMLElement) {
 
 try {
   window.solstice = api;
-  injectStyles();
-  const el = banner(`Solstice ${VERSION}`);
-  const fail = (why: string) => {
-    status = `couldn't start (${why})`;
-    el.textContent = "Solstice couldn't start. Click for details";
-  };
+  // ready is set before anything that can throw, so `await solstice.ready` never passes on a broken start.
   api.ready = new Promise<void>((resolve, reject) => {
     const hookTimeout = setTimeout(() => reject(new Error("hook failed")), 10000);
     // Pushing a fake chunk makes rspack's runtime call our callback with its real require function.
@@ -227,9 +226,9 @@ try {
         const started = Date.now();
         // Ready means extensions can use the player right away: platform found AND PlayerAPI resolves.
         const poll = setInterval(() => {
-          platform ||= findPlatform();
           let player = false;
           try {
+            platform ||= findPlatform();
             player = !!(platform && api.service("PlayerAPI"));
           } catch {
             // registry not filled yet; keep polling
@@ -245,6 +244,12 @@ try {
       },
     ]);
   });
+  injectStyles();
+  const el = banner(`Solstice ${VERSION}`);
+  const fail = (why: string) => {
+    status = `couldn't start (${why})`;
+    el.textContent = "Solstice couldn't start. Click for details";
+  };
   // Check the other core services too, so a broken lookup shows on the banner, not later in an extension.
   api.ready.then(
       () => {
@@ -277,7 +282,7 @@ try {
 }
 try {
   document.addEventListener("keydown", (e) => {
-    if (!e.altKey || !e.shiftKey || e.ctrlKey) return;
+    if (!e.altKey || !e.shiftKey || e.ctrlKey || e.repeat) return; // a held key would stack dialogs or reload-loop
     if (e.code === "KeyO") {
       e.preventDefault();
       api.settings();
@@ -309,7 +314,9 @@ function startBridge(bridge: { port: number; token: string }) {
     prev: p.previous,
   };
   let sent = "";
+  let down = false; // watcher unreachable: don't post on every player update until a poll succeeds
   const report = () => {
+    if (down) return;
     try {
       const s = p.state();
       const it = s?.item;
@@ -338,18 +345,21 @@ function startBridge(bridge: { port: number; token: string }) {
   }
   (async () => {
     for (;;) {
+      down = false; // let this report through: it doubles as the reconnect probe
       report(); // also catches changes missed while the window was hidden, and refills a restarted watcher
       try {
-        const r = await fetch(`${base}/events`, { headers });
+        // The watcher holds a poll 25 s; a hung one must not stop the loop for good.
+        const r = await fetch(`${base}/events`, { headers, signal: AbortSignal.timeout(35000) });
         if (!r.ok) throw new Error(`bridge answered ${r.status}`);
+        down = false;
         for (const verb of await r.json()) {
-          try {
-            await run[verb]?.();
-          } catch (e) {
-            console.error("[solstice] bridge command", verb, e);
-          }
+          // Not awaited: a Spotify promise that never settles must not block later commands.
+          Promise.resolve()
+            .then(() => run[verb]?.())
+            .catch((e) => console.error("[solstice] bridge command", verb, e));
         }
       } catch {
+        down = true;
         sent = ""; // a restarted watcher has no track yet: post it again once it's back
         await new Promise((r) => setTimeout(r, 5000)); // watcher not running: retry slowly
       }

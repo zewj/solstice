@@ -23,21 +23,45 @@
         [order[i], order[j]] = [order[j], order[i]];
       }
       // Spotify has no confirmed "reorder" shape, so remove all and re-add; the uris are logged in case re-adding fails.
+      const key = (i) => i?.uid ?? i?.uri;
+      let removed = null; // the items that actually left the queue
       try {
         await api.removeFromQueue(items.map(({ uri, uid }) => ({ uri, uid: uid ?? null })));
-        await new Promise((r) => setTimeout(r, 300));
-        const after = (await api.getQueue())?.queued;
-        // If the remove silently did nothing, re-adding would double the queue.
-        if (!(after?.length < items.length)) {
-          console.warn("[queue-shuffle-in-place] removeFromQueue had no effect; queue after:", after);
+        // getQueue lags the removal (more on Connect devices); wait up to ~5 s until none of the old items show.
+        const old = new Set(items.map(key));
+        let left = items;
+        for (let t = 0; t < 25 && left.length; t++) {
+          await new Promise((r) => setTimeout(r, 200));
+          const now = (await api.getQueue().catch(() => null))?.queued;
+          left = Array.isArray(now) ? now.filter((i) => old.has(key(i))) : items;
+        }
+        // Whatever is still queued is not re-added, so nothing is doubled.
+        const still = new Set(left.map(key));
+        removed = items.filter((i) => !still.has(key(i)));
+        if (!removed.length) {
+          console.warn("[queue-shuffle-in-place] removeFromQueue had no effect; still queued:", left);
           return toast("couldn't remove queue items (Spotify changed?), queue left as is");
         }
-        await api.addToQueue(order.map(({ uri }) => ({ uri, uid: null })));
+        if (left.length) console.warn("[queue-shuffle-in-place] still queued after 5 s, left in place:", left.map((i) => i.uri));
+        await api.addToQueue(order.filter((i) => !still.has(key(i))).map(({ uri }) => ({ uri, uid: null })));
       } catch (e) {
         console.warn("[queue-shuffle-in-place] rewrite failed; original queue:", items.map((i) => i.uri), e);
+        // Failed before we knew what left: whatever of the old queue isn't queued now must go back.
+        if (!removed) {
+          const now = (await api.getQueue().catch(() => null))?.queued;
+          if (Array.isArray(now)) removed = items.filter((i) => !now.some((n) => key(n) === key(i)));
+        }
+        if (removed?.length) {
+          try {
+            await api.addToQueue(removed.map(({ uri }) => ({ uri, uid: null })));
+            return toast("couldn't shuffle, original order put back");
+          } catch (e2) {
+            console.warn("[queue-shuffle-in-place] restore failed", e2);
+          }
+        }
         return toast("couldn't rewrite the queue, original track list is in the console");
       }
-      toast(`shuffled ${items.length} tracks`);
+      toast(`shuffled ${removed.length} tracks`);
     },
   });
 })();

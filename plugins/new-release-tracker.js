@@ -120,9 +120,16 @@
   }
 
   async function albumTracks(uri) {
-    const a = await solstice.graphql("getAlbum", { uri, locale: "", offset: 0, limit: 50 });
-    const tracks = a?.data?.albumUnion?.tracksV2?.items;
-    if (!Array.isArray(tracks)) throw oops("read the release's tracks", a);
+    const tracks = [];
+    for (;;) {
+      const a = await solstice.graphql("getAlbum", { uri, locale: "", offset: tracks.length, limit: 50 });
+      const page = a?.data?.albumUnion?.tracksV2;
+      if (!Array.isArray(page?.items)) throw oops("read the release's tracks", a);
+      const items = page.items;
+      if (!items.length || (tracks.length && items[0]?.track?.uri === tracks[0]?.track?.uri)) break; // offset ignored
+      tracks.push(...items);
+      if (typeof page.totalCount === "number" ? tracks.length >= page.totalCount : items.length < 50) break;
+    }
     return tracks.map((t) => t?.track?.uri).filter(Boolean);
   }
 

@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -66,7 +67,10 @@ fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let bak = backup_of(spa);
     if !is_patched(spa)? {
         // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
-        fs::copy(spa, &bak)?;
+        // Synced before the patched spa replaces the original, so a power cut can't leave a garbage backup.
+        let bak_tmp = spa.with_extension("spa.solstice-bak-tmp");
+        copy_synced(spa, &bak_tmp)?;
+        fs::rename(&bak_tmp, &bak)?;
     } else if !bak.exists() {
         return Err(format!("{} is patched but {} is missing; reinstall Spotify", spa.display(), bak.display()).into());
     }
@@ -97,8 +101,7 @@ pub fn restore(spa: &Path) -> Res<()> {
         return Ok(());
     }
     let tmp = spa.with_extension("spa.solstice-tmp");
-    fs::copy(&bak, &tmp)?;
-    File::options().write(true).open(&tmp)?.sync_all()?; // flushing needs write access
+    copy_synced(&bak, &tmp)?;
     replace(&tmp, spa)?;
     println!("restored {}", spa.display());
     Ok(())
@@ -134,16 +137,17 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         }
     };
     let mut last_error = String::new();
-    // After a failure, wait for the spa or the extensions to change instead of rewriting 12 MB every 10 s.
+    // After a failure, wait for the spa or the extensions to change (or RETRY_FAILED) instead of rewriting 12 MB every 10 s.
     let mut failed_on = None;
+    let mut last_ok = None;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(10));
-        let inputs = (fs::metadata(spa).and_then(|m| m.modified()).ok(), user_files_hash(ext));
-        if failed_on == Some(inputs) {
+        let inputs = inputs(spa, ext, &bridge_line);
+        if retry_blocked(failed_on, inputs) {
             continue;
         }
-        let result = watch_tick(spa, ext, &bridge_line);
-        failed_on = result.is_err().then_some(inputs);
+        let result = watch_tick(spa, ext, &bridge_line, &mut last_ok);
+        failed_on = result.is_err().then(|| (inputs, Instant::now()));
         match result {
             Ok(Some(skipped)) => {
                 last_error.clear();
@@ -162,19 +166,51 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
     }
 }
 
+/// A failed patch is retried this long after the last try even when nothing changed.
+const RETRY_FAILED: Duration = Duration::from_secs(300);
+
+fn retry_blocked(failed_on: Option<(u64, Instant)>, inputs: u64) -> bool {
+    failed_on.is_some_and(|(i, at)| i == inputs && at.elapsed() < RETRY_FAILED)
+}
+
+/// Cheap fingerprint of what a tick depends on: the spa's and every extension's name, length and mtime, and the bridge line.
+/// Length catches a file copied over another (which keeps the old mtime).
+/// shortcut: a same-length, same-mtime swap is missed until the next real change; hash contents if that ever matters.
+fn inputs(spa: &Path, ext: &Path, bridge_line: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let meta = |p: &Path| fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    let mut files: Vec<_> = fs::read_dir(ext)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| (e.file_name(), meta(&e.path())))
+        .collect();
+    files.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (meta(spa), files, bridge_line).hash(&mut h);
+    h.finish()
+}
+
 /// `Some(skipped files)` when it re-applied, `None` when nothing needed doing.
-fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Option<Vec<String>>> {
+/// `last_ok` remembers the inputs of the last tick that found the spa up to date, so idle ticks skip the zip reads.
+fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, last_ok: &mut Option<u64>) -> Res<Option<Vec<String>>> {
     if !spa.exists() {
         return Ok(None);
     }
     let spa_time = fs::metadata(spa)?.modified()?;
-    // Give Spotify's updater time to finish writing before reading the file.
-    if spa_time.elapsed().unwrap_or_default().as_secs() < 5 {
+    // Give Spotify's updater time to finish writing before reading the file. A future mtime (Err) counts as settled.
+    if spa_time.elapsed().is_ok_and(|d| d.as_secs() < 5) {
+        return Ok(None);
+    }
+    // Taken before reading, so a change made during this tick is seen by the next one.
+    let now = inputs(spa, ext, bridge_line);
+    if *last_ok == Some(now) {
         return Ok(None);
     }
     // Compare contents, not times: copying a file over another keeps the old modification time.
     // The bridge line too: a new port or token only reaches the page through a re-patch.
     if is_patched(spa)? && bundled_files(spa)? == user_files(ext)?.0 && manifest(spa)?.contains(bridge_line) {
+        *last_ok = Some(now);
         return Ok(None);
     }
     apply_with(spa, ext, bridge_line).map(Some)
@@ -203,13 +239,6 @@ fn bundled_files(spa: &Path) -> Res<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-fn user_files_hash(ext: &Path) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    user_files(ext).ok()?.0.hash(&mut h);
-    Some(h.finish())
-}
-
 /// The user's *.css and *.js files sorted by name, plus the names skipped as unsafe.
 fn user_files(ext: &Path) -> Res<(Vec<(String, Vec<u8>)>, Vec<String>)> {
     let Ok(dir) = fs::read_dir(ext) else { return Ok((vec![], vec![])) };
@@ -236,6 +265,12 @@ fn log(home: &Path, msg: &str) {
     if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(home.join("watch.log")) {
         let _ = writeln!(f, "[unix {secs}] {msg}");
     }
+}
+
+fn copy_synced(src: &Path, dst: &Path) -> Res<()> {
+    fs::copy(src, dst)?;
+    File::options().write(true).open(dst)?.sync_all()?; // flushing needs write access
+    Ok(())
 }
 
 fn replace(tmp: &Path, spa: &Path) -> Res<()> {
@@ -344,29 +379,71 @@ mod tests {
         assert_eq!(got, [("getAlbum".into(), "query", 64), ("addToLibrary".into(), "mutation", 64)]);
     }
 
-    #[test]
-    fn apply_is_idempotent_and_restore_is_exact() {
-        let dir = std::env::temp_dir().join(format!("solstice-test-{}", std::process::id()));
+    fn set_age(p: &Path, secs: i64) {
+        use std::os::windows::fs::OpenOptionsExt;
+        let now = std::time::SystemTime::now();
+        let d = std::time::Duration::from_secs(secs.unsigned_abs());
+        let t = if secs >= 0 { now - d } else { now + d };
+        // FILE_FLAG_BACKUP_SEMANTICS lets this open folders too.
+        File::options().write(true).custom_flags(0x0200_0000).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    /// A minimal unpatched spa in a fresh temp dir named after `tag` (tests run in parallel).
+    fn fake_spa(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("solstice-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let spa = dir.join("xpui.spa");
-        {
-            let mut z = ZipWriter::new(File::create(&spa).unwrap());
-            z.start_file("a.js", SimpleFileOptions::default()).unwrap();
-            z.write_all(b"console.log(1)").unwrap();
-            z.start_file("index.html", SimpleFileOptions::default()).unwrap();
-            z.write_all(format!("<body>{ANCHOR}</body>").as_bytes()).unwrap();
-            z.finish().unwrap();
-        }
+        let mut z = ZipWriter::new(File::create(&spa).unwrap());
+        z.start_file("a.js", SimpleFileOptions::default()).unwrap();
+        z.write_all(b"console.log(1)").unwrap();
+        z.start_file("index.html", SimpleFileOptions::default()).unwrap();
+        z.write_all(format!("<body>{ANCHOR}</body>").as_bytes()).unwrap();
+        z.finish().unwrap();
+        (dir, spa)
+    }
+
+    #[test]
+    fn test_watch_tick_future_mtime_counts_as_settled() {
+        let (dir, spa) = fake_spa("future");
+        set_age(&spa, -3600);
+        assert!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).unwrap().is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_watch_tick_skips_unchanged_inputs() {
+        let (dir, spa) = fake_spa("memo");
+        let ext = dir.join("ext");
+        let mut last_ok = None;
+        set_age(&spa, 60);
+        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_some());
+        set_age(&spa, 60);
+        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_none(), "up to date");
+        // Same length and mtime: the memo must answer without opening the zip.
+        let len = fs::metadata(&spa).unwrap().len() as usize;
+        let mtime = fs::metadata(&spa).unwrap().modified().unwrap();
+        fs::write(&spa, vec![0u8; len]).unwrap();
+        File::options().write(true).open(&spa).unwrap().set_modified(mtime).unwrap();
+        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_retry_blocked_expires() {
+        let now = Instant::now();
+        assert!(retry_blocked(Some((1, now)), 1), "same inputs, just failed");
+        assert!(!retry_blocked(Some((1, now)), 2), "inputs changed");
+        assert!(!retry_blocked(None, 1));
+        let old = now.checked_sub(RETRY_FAILED + Duration::from_secs(1)).unwrap();
+        assert!(!retry_blocked(Some((1, old)), 1), "retry after a while anyway");
+    }
+
+    #[test]
+    fn apply_is_idempotent_and_restore_is_exact() {
+        let (dir, spa) = fake_spa("test");
         let original = fs::read(&spa).unwrap();
         let ext = dir.join("ext"); // doesn't exist yet: no user files
-        let set_age = |p: &Path, secs: i64| {
-            use std::os::windows::fs::OpenOptionsExt;
-            let now = std::time::SystemTime::now();
-            let d = std::time::Duration::from_secs(secs.unsigned_abs());
-            let t = if secs >= 0 { now - d } else { now + d };
-            // FILE_FLAG_BACKUP_SEMANTICS lets this open folders too.
-            File::options().write(true).custom_flags(0x0200_0000).open(p).unwrap().set_modified(t).unwrap();
-        };
         let age = |p: &Path| set_age(p, 60);
 
         apply_with(&spa, &ext, BR).unwrap();
@@ -384,25 +461,25 @@ mod tests {
         restore(&spa).unwrap(); // no-op when not patched
 
         // Watcher: a just-written spa is left alone, an older unpatched one gets patched once.
-        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "must wait for a fresh write to settle");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "must wait for a fresh write to settle");
         age(&spa);
-        assert_eq!(watch_tick(&spa, &ext, BR).unwrap(), Some(vec![]));
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Some(vec![]));
         assert!(is_patched(&spa).unwrap());
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "already patched");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "already patched");
         assert!(manifest(&spa).unwrap().contains(BR));
         let br2 = "window.solsticeBridge={port:2,token:\"u\"};\n";
-        assert!(watch_tick(&spa, &ext, br2).unwrap().is_some(), "a new bridge port or token must re-patch");
+        assert!(watch_tick(&spa, &ext, br2, &mut None).unwrap().is_some(), "a new bridge port or token must re-patch");
         assert!(manifest(&spa).unwrap().contains(br2) && !manifest(&spa).unwrap().contains(BR));
         age(&spa);
-        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR).unwrap().is_none());
+        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR, &mut None).unwrap().is_none());
 
         // User files: loaded after the loader, in name order; a change triggers a re-apply.
         fs::create_dir_all(&ext).unwrap();
         fs::write(ext.join("b.js"), "1").unwrap();
         fs::write(ext.join("a.css"), "body{}").unwrap();
         fs::write(ext.join("notes.txt"), "ignored").unwrap();
-        assert_eq!(watch_tick(&spa, &ext, BR).unwrap(), Some(vec![]), "extension change must re-apply");
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Some(vec![]), "extension change must re-apply");
         let entries = read_all(&spa);
         let html = String::from_utf8_lossy(&entries[1].1).into_owned();
         assert_eq!(html, format!("<body>{ANCHOR}{TAG}</body>"));
@@ -419,11 +496,11 @@ mod tests {
         }
         set_age(&ext.join("b.js"), -3600);
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR).unwrap().is_none(), "future timestamps must not loop");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "future timestamps must not loop");
         fs::write(ext.join("a.css"), "body{color:red}").unwrap();
         set_age(&ext.join("a.css"), 3600); // copied-over file keeping an old time
         set_age(&ext.join(""), 3600);
-        assert!(watch_tick(&spa, &ext, BR).unwrap().is_some(), "new content must re-apply even with an old mtime");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_some(), "new content must re-apply even with an old mtime");
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
 

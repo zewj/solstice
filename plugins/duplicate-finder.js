@@ -101,7 +101,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -269,9 +270,10 @@
       const dupes = findDupes(tracks).filter((d) => v.uri !== LIKED || !d.same);
       if (!dupes.length) return solstice.ui.toast(`${NAME}: no duplicates found`);
       const box = checkBody(
-        `${dupes.length} later copies. Ticked ones are removed; the first copy stays.`,
+        `${dupes.length} later copies. Ticked ones are removed; the first copy stays. Other versions start unticked.`,
         dupes.map((d) => ({
           text: `#${d.i + 1} ${label(tracks[d.i])}  (${d.same ? "same track as" : "same song as"} #${d.first + 1}${d.same ? "" : ` ${tracks[d.first].name}`})`,
+          checked: d.same,
         })),
       );
       solstice.ui.dialog({

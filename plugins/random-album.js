@@ -101,7 +101,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -236,7 +237,9 @@
     const played = store.get("played", {});
     if (played[album]) return;
     played[album] = Date.now();
-    save("played", played);
+    // Keep the 500 most recent so this doesn't grow forever; older albums count as unplayed again.
+    const recent = Object.entries(played).sort((a, b) => a[1] - b[1]).slice(-500);
+    save("played", Object.fromEntries(recent));
   });
 
   async function listAlbums() {

@@ -100,7 +100,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -264,6 +265,7 @@
     keywords: "unplayable greyed unavailable broken replace",
     run: safe(async () => {
       const lists = await listPlaylists();
+      if (!lists.length) return solstice.ui.toast(`${NAME}: no playlists yet`);
       const v = await form("Scan for dead tracks", [{ key: "uri", label: "Playlist", options: lists.map((p) => [p.uri, p.name]) }], "Scan");
       if (!v) return;
       const pl = lists.find((p) => p.uri === v.uri);

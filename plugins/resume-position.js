@@ -18,8 +18,9 @@
       const p = pos(s);
       if (uri !== lastUri || !Number.isFinite(p)) return;
       const all = store.get("positions", {});
-      if (p > len(s) - 30000) delete all[uri];
-      else all[uri] = Math.floor(p);
+      delete all[uri]; // re-adding moves it to the newest end
+      if (!(p > len(s) - 30000)) all[uri] = Math.floor(p);
+      for (const k of Object.keys(all).slice(0, -200)) delete all[k]; // keep the 200 newest
       store.set("positions", all);
     } catch (e) {
       console.warn("[resume-position]", e);

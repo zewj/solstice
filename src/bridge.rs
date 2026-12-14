@@ -236,7 +236,17 @@ fn json_str(s: &str) -> String {
 struct State {
     queue: VecDeque<(Instant, &'static str)>,
     last_poll: Option<Instant>,
+    /// Bumped by each new /events: only the newest poll may take commands (an old page's dead poll returns []).
+    poll_gen: u64,
     now: String,
+    /// The OBS files were blanked after the page went away; refilled from `posted` when it polls again.
+    obs_blank: bool,
+    /// The page's last now-playing post (it only posts changes, so a returning page may not post again).
+    posted: Vec<u8>,
+}
+
+fn page_alive(st: &State) -> bool {
+    st.last_poll.is_some_and(|t| t.elapsed() < PAGE_ALIVE)
 }
 
 pub struct Bridge {
@@ -252,7 +262,7 @@ impl Bridge {
     pub fn send(&self, verb: &str) -> Result<(), &'static str> {
         let verb = *VERBS.iter().find(|v| **v == verb).ok_or("unknown command")?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.last_poll.is_some_and(|t| t.elapsed() < PAGE_ALIVE) {
+        if !page_alive(&st) {
             return Err("Spotify isn't running with Solstice");
         }
         if st.queue.len() < 16 {
@@ -266,7 +276,16 @@ impl Bridge {
     fn wait_events(&self) -> String {
         let deadline = Instant::now() + POLL_HOLD;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.poll_gen += 1;
+        let gen = st.poll_gen;
+        if st.obs_blank {
+            let body = st.posted.clone();
+            st.obs_blank = self.write_now(&mut st, &body).is_err();
+        }
         loop {
+            if st.poll_gen != gen {
+                return "[]".into();
+            }
             st.last_poll = Some(Instant::now());
             st.queue.retain(|(t, _)| t.elapsed() < COMMAND_TTL);
             let left = deadline.saturating_duration_since(Instant::now());
@@ -281,6 +300,22 @@ impl Bridge {
     }
 
     fn now_playing(&self, body: &[u8]) -> std::io::Result<()> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.obs_blank = false;
+        st.posted = body.to_vec();
+        self.write_now(&mut st, body)
+    }
+
+    /// Called by the watcher's 10 s timer: once the page has stopped polling, blank the OBS files (once).
+    fn expire_now(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !page_alive(&st) && !st.obs_blank {
+            st.obs_blank = self.write_now(&mut st, b"").is_ok();
+        }
+    }
+
+    /// The caller holds the lock while writing: concurrent writes would otherwise share the temp file.
+    fn write_now(&self, st: &mut State, body: &[u8]) -> std::io::Result<()> {
         let f = form_decode(body);
         let get = |k: &str| f.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str());
         let line = match (get("artist"), get("title")) {
@@ -297,8 +332,6 @@ impl Bridge {
             json_str(get("uri")),
             get("playing") == "true"
         );
-        // Held while writing: concurrent posts would otherwise share the temp file.
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.now = line.clone();
         fs::create_dir_all(&self.out_dir)?;
         write_atomic(&self.out_dir.join("nowplaying.txt"), line.as_bytes())?;
@@ -315,7 +348,10 @@ impl Bridge {
         }
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/events") => (200, self.wait_events()),
-            ("GET", "/now") => (200, self.state.lock().unwrap_or_else(|e| e.into_inner()).now.clone()),
+            ("GET", "/now") => {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                (200, if page_alive(&st) { st.now.clone() } else { String::new() })
+            }
             ("POST", "/nowplaying") => match self.now_playing(&req.body) {
                 Ok(()) => (204, String::new()),
                 Err(e) => (500, e.to_string()),
@@ -391,6 +427,7 @@ pub fn start(hotkeys_file: PathBuf) -> Res<Config> {
         Err(_) => {
             let l = TcpListener::bind("127.0.0.1:0")?;
             cfg.port = l.local_addr()?.port();
+            cfg.token = random_token()?; // the page has to be re-patched anyway, so rotate the secret with it
             write_atomic(&config_path()?, config_json(&cfg).as_bytes())?;
             log(&home()?, &format!("bridge port was taken, moved to {} (restart Spotify to pick it up)", cfg.port));
             l
@@ -505,6 +542,7 @@ fn hotkey_loop(file: &Path, bridge: &Bridge) {
             if GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) <= 0 {
                 return;
             }
+            bridge.expire_now(); // WM_TIMER wakes this every 10 s
             if msg.message == WM_HOTKEY {
                 if let Some(verb) = registered.get(msg.wParam).filter(|v| !v.is_empty()) {
                     let _ = bridge.send(verb); // Spotify closed: nothing to do
@@ -642,6 +680,62 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn test_wait_events_newest_poll_wins() {
+        let b = new_bridge(cfg(), std::env::temp_dir());
+        let gen = |b: &Bridge| b.state.lock().unwrap().poll_gen;
+        let b1 = b.clone();
+        let old = std::thread::spawn(move || b1.wait_events());
+        while gen(&b) < 1 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let b2 = b.clone();
+        let new = std::thread::spawn(move || b2.wait_events());
+        while gen(&b) < 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        b.send("next").unwrap();
+        assert_eq!(new.join().unwrap(), "[\"next\"]");
+        assert_eq!(old.join().unwrap(), "[]", "a superseded poll (reloaded page) must not take commands");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_now_playing_goes_stale() {
+        let out = std::env::temp_dir().join(format!("solstice-stale-{}", std::process::id()));
+        let b = new_bridge(cfg(), out.clone());
+        let auth = |path: &str| {
+            let r = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:4711\r\nX-Solstice-Token: {}\r\n\r\n", cfg().token);
+            b.respond(&req(&r).unwrap()).1
+        };
+        b.now_playing(b"title=Song&artist=A").unwrap();
+        b.state.lock().unwrap().last_poll = Some(Instant::now());
+        assert_eq!(auth("/now"), "A - Song");
+        b.expire_now();
+        assert_eq!(fs::read_to_string(out.join("nowplaying.txt")).unwrap(), "A - Song", "page alive: keep");
+
+        b.state.lock().unwrap().last_poll = Instant::now().checked_sub(PAGE_ALIVE + Duration::from_secs(1));
+        assert_eq!(auth("/now"), "", "page gone: nothing playing");
+        b.expire_now();
+        assert_eq!(fs::read_to_string(out.join("nowplaying.txt")).unwrap(), "");
+        assert!(fs::read_to_string(out.join("nowplaying.json")).unwrap().contains("\"title\":\"\""));
+        fs::write(out.join("nowplaying.txt"), "x").unwrap();
+        b.expire_now();
+        assert_eq!(fs::read_to_string(out.join("nowplaying.txt")).unwrap(), "x", "written once, not every tick");
+
+        // The page comes back without posting (it only posts changes): its last track is restored.
+        let b2 = b.clone();
+        std::thread::spawn(move || b2.wait_events());
+        let started = Instant::now();
+        while fs::read_to_string(out.join("nowplaying.txt")).unwrap() != "A - Song" {
+            assert!(started.elapsed() < Duration::from_secs(5), "refilled on the next poll");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(auth("/now"), "A - Song");
+        fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]

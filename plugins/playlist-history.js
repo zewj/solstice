@@ -101,7 +101,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -229,7 +230,7 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
-  const KEEP = 10;
+  const KEEP = 5;
   // snaps: { [playlistUri]: { name, list: [{ ts, uris }] } }; names: { [trackUri]: "Title · Artist" }
   const diff = (prev, cur) => {
     const a = new Set(prev);
@@ -249,8 +250,15 @@
     entry.list = [...entry.list, { ts: Date.now(), uris }].slice(-KEEP);
     const names = store.get("names", {});
     for (const t of tracks) names[t.uri] = label(t);
-    return save("snaps", snaps) && save("names", names);
+    return save("snaps", snaps) && save("names", keepNames(names, snaps));
   }
+
+  // Names only for uris some snapshot still holds, so the map shrinks as snapshots age out or are unwatched.
+  const keepNames = (names, snaps) => {
+    const used = new Set(Object.values(snaps).flatMap((s) => s.list.flatMap((x) => x.uris)));
+    return Object.fromEntries(Object.entries(names).filter(([u]) => used.has(u)));
+  };
+  console.assert(JSON.stringify(keepNames({ a: 1, b: 2 }, { p: { list: [{ uris: ["b"] }] } })) === '{"b":2}');
 
   const watchedOptions = () => Object.entries(store.get("snaps", {})).map(([uri, s]) => [uri, s.name]);
 
@@ -260,6 +268,7 @@
     keywords: "save track list watch",
     run: safe(async () => {
       const lists = await listPlaylists();
+      if (!lists.length) return solstice.ui.toast(`${NAME}: no playlists yet`);
       const v = await form("Snapshot a playlist", [{ key: "uri", label: "Playlist (re-snapshotted each Spotify start)", options: lists.map((p) => [p.uri, p.name]) }], "Snapshot");
       if (!v) return;
       const changed = await snapshot(v.uri, lists.find((p) => p.uri === v.uri)?.name ?? v.uri);
@@ -301,7 +310,7 @@
       if (!v) return;
       const snaps = store.get("snaps", {});
       delete snaps[v.uri];
-      if (save("snaps", snaps)) solstice.ui.toast(`${NAME}: stopped watching`);
+      if (save("snaps", snaps) && save("names", keepNames(store.get("names", {}), snaps))) solstice.ui.toast(`${NAME}: stopped watching`);
     }),
   });
 

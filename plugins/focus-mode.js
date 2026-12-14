@@ -15,8 +15,8 @@
     }
   };
   let session = store.get("session", null); // { phase: "focus" | "break", endsAt }
-  if (session && Date.now() - session.endsAt > 3600000) {
-    session = null; // Spotify was closed long past the switch: don't resume a stale session
+  if (session && Date.now() > session.endsAt) {
+    session = null; // the phase ended while Spotify was closed: don't resume (and auto-play) a stale session
     store.remove("session");
   }
 
@@ -94,10 +94,12 @@
     });
   }
 
-  function enter(phase) {
+  function enter(phase, force) {
     const c = cfg();
     session = { phase, endsAt: Date.now() + (phase === "focus" ? c.focusMin : c.breakMin) * 60000 };
     store.set("session", session);
+    // Phase switches don't override a pause; start() always plays.
+    if (!force && solstice.player.state()?.isPaused) return;
     Promise.resolve()
       .then(() => solstice.player.play(phase === "focus" ? c.focus : c.break))
       .catch((e) =>
@@ -108,7 +110,7 @@
   function start() {
     const c = cfg();
     if (!c.focus || !c.break) return setup(true);
-    enter("focus");
+    enter("focus", true);
     solstice.ui.toast(`Focus for ${c.focusMin} min`);
   }
 

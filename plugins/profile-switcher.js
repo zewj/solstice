@@ -49,11 +49,15 @@
       const save = (close) => {
         const name = input.value.trim();
         if (!name) return input.focus();
-        const all = profiles();
-        all[name] = currentOff().filter((f) => f !== SELF);
-        store.set("all", all);
         close();
-        solstice.ui.toast(`Saved profile "${name}" (${all[name].length} files off)`);
+        const write = () => {
+          const all = profiles();
+          all[name] = currentOff().filter((f) => f !== SELF);
+          store.set("all", all);
+          solstice.ui.toast(`Saved profile "${name}" (${all[name].length} files off)`);
+        };
+        if (!Object.hasOwn(profiles(), name)) return write();
+        solstice.ui.confirm("Replace profile?", `A profile named "${name}" already exists. Replace it?`, "Replace").then((ok) => ok && guard(write)());
       };
       const { close } = solstice.ui.dialog({ title: "Save profile", body: wrap, buttons: [{ label: "Cancel" }, { label: "Save", primary: true, onClick: guard(save) }] });
       input.onkeydown = guard((e) => e.key === "Enter" && save(close));

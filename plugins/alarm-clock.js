@@ -21,6 +21,9 @@
     }
   };
   const setVolume = (v) => Promise.resolve().then(() => solstice.playback.setVolume(v)).catch(() => {});
+  // The ramp's target is kept in storage so a reload mid-ramp doesn't leave the volume near 0.
+  const leftTarget = store.get("rampTarget", null);
+  if (leftTarget != null) store.remove("rampTarget"), setVolume(leftTarget);
 
   function toUri(text) {
     const s = String(text || "").trim();
@@ -46,6 +49,7 @@
     if (!ramp) return;
     clearInterval(ramp.timer);
     setVolume(ramp.target);
+    store.remove("rampTarget");
     ramp = null;
   }
 
@@ -58,6 +62,7 @@
     // shortcut: assumes volume is 0..1; 0.5 is only used when the volume was at 0.
     const target = now > 0 ? now : 0.5;
     ringing = true;
+    store.set("rampTarget", target);
     await setVolume(0);
     // Volume follows the clock, not tick count: a hidden window throttles timers.
     const started = Date.now();

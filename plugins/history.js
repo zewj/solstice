@@ -5,13 +5,23 @@
   await solstice.ready;
 
   const store = solstice.storage("history");
-  const CAP = 50000;
+  const CAP = 5000; // ~280 chars a play: stays well under the ~5 M-char localStorage quota shared with Spotify
   const FLUSH_MS = 30000;
   const MIN_MS = 30000;
 
   let pending = [];
   let cur = null; // { entry, playingSince, durationMs }
   let warnedFull = false;
+
+  // Older versions kept up to 50000 plays; trim those once on load so the next flush fits.
+  const stored = store.get("plays", []);
+  if (Array.isArray(stored) && stored.length > CAP) {
+    try {
+      store.set("plays", stored.slice(-CAP));
+    } catch (e) {
+      console.error("[history] can't trim", e);
+    }
+  }
 
   const durationOf = (item) => item?.duration?.milliseconds ?? (typeof item?.duration === "number" ? item.duration : 0);
 

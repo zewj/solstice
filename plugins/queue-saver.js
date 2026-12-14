@@ -11,6 +11,8 @@
   };
 
   async function save(name) {
+    if (Object.hasOwn(store.get("queues", {}), name) &&
+      !(await solstice.ui.confirm("Replace saved queue?", `A queue named "${name}" is already saved. Replace it?`, "Replace"))) return;
     const q = await solstice.player.api.getQueue();
     if (!Array.isArray(q?.queued)) {
       console.warn("[queue-saver] getQueue returned", q);

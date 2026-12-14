@@ -101,7 +101,8 @@
     const list = items
       .filter((p) => typeof p?.uri === "string" && p.uri.startsWith("spotify:playlist:"))
       .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, owned: p.isOwnedBySelf ?? p.owner?.isSelf ?? false }));
-    if (!list.length) throw oops("read playlists", raw);
+    // Zero playlists is a real (empty) library; items without a uri mean the API shape changed.
+    if (!list.length && items.some((p) => typeof p?.uri !== "string")) throw oops("read playlists", raw);
     return list;
   }
 
@@ -253,24 +254,35 @@
       try {
         old = await readTracks(rule.target);
       } catch (e) {
-        console.warn(`[${NAME}] target playlist unreadable, making a new one`, e?.raw ?? e);
+        // A short or failed read must not orphan the playlist or repoint the rule; leave it as is.
+        console.warn(`[${NAME}] target playlist unreadable`, e?.raw ?? e);
+        solstice.ui.toast(`${NAME}: couldn't read "${rule.name}", left it unchanged (deleted? delete the rule and make it again)`);
+        return null;
       }
-    }
-    if (old) await removeRows(rule.target, old);
-    else {
+      if (old.some((t) => !t.uid)) throw oops("remove tracks safely (Spotify gave no track uids)", old[0]);
+    } else {
       rule.target = await createPlaylist(rule.name);
       const rules = store.get("rules", []);
       const i = rules.findIndex((r) => r.id === rule.id);
       if (i >= 0) rules[i] = rule;
       save("rules", rules);
     }
-    await addTracks(rule.target, uris);
+    // Only the difference: add missing tracks, then drop rows by uid that no longer match (or are repeats).
+    // A failed add never empties the playlist, and old + new never sit together near Spotify's size cap.
+    const want = new Set(uris);
+    const keep = new Set();
+    const drop = (old ?? []).filter((t) => !want.has(t.uri) || keep.has(t.uri) || (keep.add(t.uri), false));
+    await addTracks(rule.target, uris.filter((u) => !keep.has(u)));
+    if (drop.length) await removeRows(rule.target, drop);
     return uris.length;
   }
 
   async function rebuildMany(rules) {
     const liked = await readTracks(LIKED);
-    for (const r of rules) solstice.ui.toast(`${NAME}: "${r.name}" has ${await rebuild(r, liked)} tracks`);
+    for (const r of rules) {
+      const n = await rebuild(r, liked);
+      if (n != null) solstice.ui.toast(`${NAME}: "${r.name}" has ${n} tracks`);
+    }
   }
 
   const pickRule = async (title, ok) => {
