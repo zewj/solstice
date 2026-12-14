@@ -29,7 +29,6 @@ Logs: `%LOCALAPPDATA%\solstice\watch.log`.
 
 - `solstice-theme.css`: warm near-black with amber in place of Spotify green.
 - `skip-list.js`: Alt+Shift+B blocks the current track and it's skipped every time it comes up; Alt+Shift+B on it again, or Alt+Shift+U right after a skip, unblocks it. The list is kept in Spotify's localStorage.
-
 - `stats.js`: counts what you play (kept only on this PC); Alt+Shift+T shows top tracks and artists.
 
 Copy any of them into the extensions folder to use it.
