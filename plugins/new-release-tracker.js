@@ -208,10 +208,14 @@
       body.append(label, status, list);
 
       let open = true;
+      let waiting = false; // one queued read per dialog, however often Show is pressed
       const load = async () => {
+        if (waiting) return;
         while (busy) {
           status.textContent = "Already reading your artists, one moment.";
+          waiting = true;
           await busy;
+          waiting = false;
           if (!open) return;
         }
         let done;

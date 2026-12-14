@@ -207,7 +207,8 @@ function banner(text: string) {
 /** Remove the banner once it's not being hovered or focused (removing a focused element drops focus to <body>). */
 function dismiss(el: HTMLElement) {
   if (!el.isConnected) return;
-  if (el.matches(":focus,:hover")) setTimeout(() => dismiss(el), 1000);
+  // An open dialog makes the banner inert (never :focus) yet may return focus to it on close.
+  if (el.matches(":focus,:hover") || document.querySelector("dialog.sol[open]")) setTimeout(() => dismiss(el), 1000);
   else el.remove();
 }
 

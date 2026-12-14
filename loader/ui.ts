@@ -114,6 +114,7 @@ export function dialog(opts: { title: string; body: Node | string; buttons?: Dia
   const opener = document.activeElement as HTMLElement | null;
   d.append(h, body, row);
   d.addEventListener("close", () => {
+    if (live && d.contains(live)) document.body.appendChild(live); // a toast sent just before closing stays visible
     d.remove();
     opener?.focus?.();
   });
