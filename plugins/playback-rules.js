@@ -64,9 +64,13 @@
       // Apply over your own values, so switching from a gapless rule to a crossfade rule un-forces gapless and Automix.
       const want = { ...saved, ...override(rule) };
       for (const k of KEYS) await p[k].setValue(want[k]);
+      store.set("applied", want);
     } else {
-      for (const k of KEYS) await p[k].setValue(saved[k]);
+      // Put back only what still holds the rule's value: a setting you changed meanwhile is yours to keep.
+      const applied = store.get("applied", {});
+      for (const k of KEYS) if (!(k in applied) || (await p[k].getValue()) === applied[k]) await p[k].setValue(saved[k]);
       store.remove("saved");
+      store.remove("applied");
     }
   }
 

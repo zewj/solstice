@@ -11,7 +11,7 @@
     try {
       const u = new URL(base);
       if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || !id) return null;
-      return `${u.origin}/api/webhook/${encodeURIComponent(id)}`;
+      return `${u.origin}${u.pathname.replace(/\/+$/, "")}/api/webhook/${encodeURIComponent(id)}`; // keep a sub-path proxy
     } catch {
       return null;
     }

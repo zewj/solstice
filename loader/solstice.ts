@@ -115,8 +115,8 @@ const api = {
   ui: { toast, dialog, button, confirm: confirmDialog, palette: openPalette },
 
   /** Open the Solstice settings dialog (also Alt+Shift+O, or click the startup banner). */
-  settings(): void {
-    openSettings(VERSION, () => status);
+  settings() {
+    return openSettings(VERSION, () => status);
   },
 
   /** The platform object itself (getRegistry, getSettingsAPI, getEqualizerAPI, getHistory, ...). */
@@ -197,8 +197,8 @@ function banner(text: string) {
     "background:var(--essential-bright-accent,#1ed760);color:#000;font-family:inherit;font-size:13px;font-weight:700;" +
     "box-shadow:0 4px 12px #0006;cursor:pointer";
   el.onclick = () => {
-    api.settings(); // open first, so focus has somewhere to return; the banner goes away with the dialog
-    el.remove();
+    // The dialog returns focus to the banner, so it goes only after the dialog closes and focus has moved on.
+    api.settings().el.addEventListener("close", () => dismiss(el));
   };
   document.body.appendChild(el);
   return el;
@@ -283,10 +283,11 @@ try {
 try {
   document.addEventListener("keydown", (e) => {
     if (!e.altKey || !e.shiftKey || e.ctrlKey || e.repeat) return; // a held key would stack dialogs or reload-loop
-    if (e.code === "KeyO") {
+    const open = document.querySelector("dialog.sol[open]"); // a second press must not stack dialogs
+    if (e.code === "KeyO" && !open) {
       e.preventDefault();
       api.settings();
-    } else if (e.code === "KeyK") {
+    } else if (e.code === "KeyK" && !open) {
       e.preventDefault();
       openPalette();
     } else if (e.code === "F5") {

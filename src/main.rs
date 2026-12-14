@@ -99,6 +99,9 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
     // so a bad --spa leaves the running one alone.
     let watched = if explicit_spa { Some(std::path::absolute(spa)?) } else { None };
     let run = run_value(&watcher, watched.as_deref())?;
+    if here != bin.join("solstice.exe") && !src_dir.join(WATCH_EXE).exists() {
+        return Err(format!("{WATCH_EXE} must sit next to solstice.exe").into()); // before the running watcher is stopped
+    }
     stop_watcher()?; // the running watcher locks its exe
     if here != bin.join("solstice.exe") {
         fs::copy(&here, bin.join("solstice.exe"))?;

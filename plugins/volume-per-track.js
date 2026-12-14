@@ -22,9 +22,9 @@
     if (base != null) base = clamp(base + now - store.get("applied", now));
     else base = now;
     const vol = clamp(base + off);
+    await solstice.playback.setVolume(vol); // stored only once it took, so a failed set can't shift your normal
     if (off) store.set("base", base), store.set("applied", vol);
     else store.remove("base"), store.remove("applied");
-    await solstice.playback.setVolume(vol);
   }
 
   solstice.player.onChange((s) => {

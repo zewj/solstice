@@ -27,18 +27,21 @@
     }
   }
 
+  let ask = null;
   solstice.player.onChange((s) => {
     try {
       const uri = s?.item?.uri;
       if (!uri || uri === lastUri) return;
       lastUri = uri;
+      ask?.close(); // a stale question for the previous track
+      ask = null;
       clearInterval(sampler);
       sampler = null;
       if (!(len(s) > LONG)) return;
       const saved = store.get("positions", {})[uri];
       if (!(saved > 30000)) return void (sampler = setInterval(sample, 5000));
       // Sampling starts only once the dialog closes, so the 0:00 start doesn't overwrite the saved spot.
-      const { el } = solstice.ui.dialog({
+      const { el, close } = solstice.ui.dialog({
         title: "Resume where you left off?",
         body: `${s.item.name ?? "This track"}: you stopped at ${fmt(saved)}.`,
         buttons: [
@@ -53,6 +56,7 @@
           },
         ],
       });
+      ask = { close };
       el.addEventListener("close", () => {
         if (lastUri === uri && !sampler) sampler = setInterval(sample, 5000);
       });

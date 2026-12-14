@@ -65,6 +65,8 @@ pub fn apply(spa: &Path, ext: &Path) -> Res<Vec<String>> {
 fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let _lock = patch_lock(spa)?;
     let bak = backup_of(spa);
+    let stamp = |p: &Path| fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))).ok();
+    let before = stamp(spa);
     if !is_patched(spa)? {
         // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
         // Synced before the patched spa replaces the original, so a power cut can't leave a garbage backup.
@@ -82,6 +84,11 @@ fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
             return Err(e);
         }
     };
+    // Spotify's updater wrote a new spa meanwhile: don't bury it under a patch of the old one; the watcher retries.
+    if stamp(spa) != before {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{} changed while patching (Spotify updating?); try again", spa.display()).into());
+    }
     replace(&tmp, spa)?;
     println!("patched {} (restart Spotify to load Solstice)", spa.display());
     for name in &skipped {

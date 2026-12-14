@@ -278,6 +278,8 @@ impl Bridge {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.poll_gen += 1;
         let gen = st.poll_gen;
+        // Set on arrival only: a poll orphaned by a closed Spotify must not keep the page "alive" when it wakes.
+        st.last_poll = Some(Instant::now());
         if st.obs_blank {
             let body = st.posted.clone();
             st.obs_blank = self.write_now(&mut st, &body).is_err();
@@ -286,7 +288,6 @@ impl Bridge {
             if st.poll_gen != gen {
                 return "[]".into();
             }
-            st.last_poll = Some(Instant::now());
             st.queue.retain(|(t, _)| t.elapsed() < COMMAND_TTL);
             let left = deadline.saturating_duration_since(Instant::now());
             if !st.queue.is_empty() || left.is_zero() {
@@ -294,7 +295,6 @@ impl Bridge {
             }
             st = self.wake.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        st.last_poll = Some(Instant::now());
         let verbs: Vec<String> = st.queue.drain(..).map(|(_, v)| json_str(v)).collect();
         format!("[{}]", verbs.join(","))
     }

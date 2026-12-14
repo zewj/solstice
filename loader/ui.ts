@@ -64,8 +64,10 @@ export function toast(text: string, ms = 3500): void {
     live.setAttribute("aria-live", "polite");
     live.style.cssText =
       "position:fixed;bottom:96px;left:50%;transform:translateX(-50%);z-index:99999;display:grid;gap:8px;pointer-events:none";
-    document.body.appendChild(live);
   }
+  // A modal dialog makes the rest of the page inert and covers it: show (and announce) toasts inside the top one.
+  const host = [...document.querySelectorAll("dialog[open]")].pop() ?? document.body;
+  if (live.parentNode !== host) host.appendChild(live);
   const el = document.createElement("div");
   el.textContent = text;
   el.style.cssText =
@@ -168,13 +170,15 @@ export function openPalette(): void {
         li.setAttribute("aria-selected", String(i === active));
         li.textContent = c.title;
         li.style.cssText =
-          "padding:8px 12px;border-radius:6px;cursor:pointer;" + (i === active ? "background:var(--background-elevated-highlight,#2a2a2a)" : "");
+          "padding:8px 12px;border-radius:6px;cursor:pointer;" + (i === active ? "background:var(--background-elevated-highlight,#2a2a2a);outline:2px solid var(--text-base,#fff);outline-offset:-2px" : "");
         li.onclick = () => runAt(i);
         return li;
       }),
     );
-    if (!shown.length) list.append(Object.assign(document.createElement("li"), { textContent: "No matching commands" }));
-    input.setAttribute("aria-activedescendant", shown.length ? `solstice-cmd-${active}` : "");
+    if (!shown.length) list.append(Object.assign(document.createElement("li"), { textContent: "No matching commands", role: "option" }));
+    if (shown.length) input.setAttribute("aria-activedescendant", `solstice-cmd-${active}`);
+    else input.removeAttribute("aria-activedescendant");
+    list.children[active]?.scrollIntoView({ block: "nearest" });
   };
   const runAt = (i: number) => {
     const cmd = shown[i];

@@ -43,7 +43,7 @@ const HOTKEYS: [string, string][] = [
   ["Alt+Shift+F5", "reload Spotify (applies on/off changes)"],
 ];
 
-export function openSettings(version: string, status: () => string) {
+export function openSettings(version: string, status: () => string): ReturnType<typeof dialog> {
   const body = document.createElement("div");
   const sub = document.createElement("p");
   sub.textContent = `Version ${version}, ${status()}.`;
@@ -97,12 +97,12 @@ export function openSettings(version: string, status: () => string) {
   }
 
   body.append(sub, list, hint, keys);
-  dialog({
+  return dialog({
     title: "Solstice",
     body,
     buttons: [
-      { label: "Close" },
-      { label: "Reload Spotify", primary: true, onClick: () => location.reload() },
+      { label: "Reload Spotify", onClick: () => location.reload() },
+      { label: "Close", primary: true }, // focused on open: Enter must not reload and stop playback
     ],
   });
 }

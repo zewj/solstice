@@ -185,7 +185,7 @@
     return li;
   }
 
-  let busy = false;
+  let busy = null; // the running read; a reopened dialog waits for it instead of getting stuck
 
   solstice.commands.register({
     id: "new-release-tracker.show",
@@ -209,10 +209,15 @@
 
       let open = true;
       const load = async () => {
-        if (busy) return (status.textContent = "Already reading your artists, one moment.");
+        while (busy) {
+          status.textContent = "Already reading your artists, one moment.";
+          await busy;
+          if (!open) return;
+        }
+        let done;
+        busy = new Promise((r) => (done = r));
         const n = Math.min(KEEP, Math.max(1, Math.round(Number(days.value) || 30)));
         days.value = n;
-        busy = true;
         list.replaceChildren();
         status.textContent = "Reading the artists you follow…";
         try {
@@ -233,7 +238,8 @@
           console.warn(`[${NAME}]`, e?.what ?? "", e?.raw ?? e);
           if (open) status.textContent = `Couldn't ${e?.what ?? "read the releases"} (Spotify changed?). Try again later.`;
         } finally {
-          busy = false;
+          busy = null;
+          done();
         }
       };
       days.addEventListener("keydown", (e) => e.key === "Enter" && load());
