@@ -26,7 +26,7 @@ export function loadUserFiles() {
       const link = document.createElement("link");
       link.rel = "stylesheet";
       link.href = url;
-      document.head.appendChild(link);
+      document.body.appendChild(link); // after Spotify's own CSS (head + lazy chunks), so themes win
     } else {
       const script = document.createElement("script");
       script.src = url;

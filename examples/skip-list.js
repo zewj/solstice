@@ -1,6 +1,7 @@
 // Skip list: block a track once and Solstice skips it every time it comes up.
-//   Alt+Shift+B  block / unblock the current track
-//   Alt+Shift+U  unblock the last track that was auto-skipped
+//   Alt+Shift+X  block / unblock the current track
+//   Alt+Shift+Z  unblock the last track that was auto-skipped
+// (Alt+Shift+B and U are Spotify's own: Like and Friend Activity.)
 (async () => {
   await solstice.ready;
 
@@ -28,13 +29,13 @@
     if (!item || state.isPaused || !load().has(item.uri)) return;
     lastSkipped = item;
     solstice.player.next();
-    toast(`Skipped ${label(item)} (blocked). Alt+Shift+U to unblock`);
+    toast(`Skipped ${label(item)} (blocked). Alt+Shift+Z to unblock`);
   });
 
   document.addEventListener("keydown", (e) => {
     if (!e.altKey || !e.shiftKey || e.ctrlKey) return;
     const list = load();
-    if (e.code === "KeyB") {
+    if (e.code === "KeyX") {
       const item = solstice.player.state()?.item;
       if (!item) return;
       e.preventDefault();
@@ -46,9 +47,9 @@
         save(list);
         lastSkipped = item;
         solstice.player.next();
-        toast(`Blocked ${label(item)}. Alt+Shift+U to undo`);
+        toast(`Blocked ${label(item)}. Alt+Shift+Z to undo`);
       }
-    } else if (e.code === "KeyU" && lastSkipped) {
+    } else if (e.code === "KeyZ" && lastSkipped) {
       e.preventDefault();
       list.delete(lastSkipped.uri);
       save(list);

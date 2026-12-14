@@ -18,8 +18,8 @@ Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`.
 
 | | |
 |---|---|
-| **Alt+Shift+S** (or click the startup banner) | Solstice settings: switch each theme or extension on or off |
-| **Alt+Shift+R** | reload Spotify's window to pick up changes |
+| **Alt+Shift+O** (or click the startup banner) | Solstice settings: switch each theme or extension on or off |
+| **Alt+Shift+F5** | reload Spotify's window |
 
 `solstice apply` / `restore` patch or unpatch once. After `install`, the background watcher re-applies within 10 seconds of a `restore`, so use `uninstall` to really undo.
 
@@ -28,7 +28,7 @@ Logs: `%LOCALAPPDATA%\solstice\watch.log`.
 ## Examples (in `examples/`)
 
 - `solstice-theme.css`: warm near-black with amber in place of Spotify green.
-- `skip-list.js`: Alt+Shift+B blocks the current track and it's skipped every time it comes up; Alt+Shift+B on it again, or Alt+Shift+U right after a skip, unblocks it. The list is kept in Spotify's localStorage.
+- `skip-list.js`: Alt+Shift+X blocks the current track and it's skipped every time it comes up; Alt+Shift+X on it again, or Alt+Shift+Z right after a skip, unblocks it. The list is kept in Spotify's localStorage.
 - `stats.js`: counts what you play (kept only on this PC); Alt+Shift+T shows top tracks and artists.
 
 Copy any of them into the extensions folder to use it.

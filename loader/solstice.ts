@@ -87,7 +87,7 @@ const api = {
     return api.service("PlaylistAPI");
   },
 
-  /** Open the Solstice settings dialog (also Alt+Shift+S, or click the startup banner). */
+  /** Open the Solstice settings dialog (also Alt+Shift+O, or click the startup banner). */
   settings(): void {
     openSettings(VERSION, () => status);
   },
@@ -222,6 +222,7 @@ try {
   console.error("[solstice]", e);
 }
 
+// Hotkeys avoid Spotify's own Alt+Shift set (B like, S liked songs, R sidebar, U friends...); free: A E F G I K O T V W X Z, F5.
 // Separate guards: a bad user file or hotkey setup must not take down the API above.
 try {
   loadUserFiles();
@@ -231,10 +232,10 @@ try {
 try {
   document.addEventListener("keydown", (e) => {
     if (!e.altKey || !e.shiftKey || e.ctrlKey) return;
-    if (e.code === "KeyS") {
+    if (e.code === "KeyO") {
       e.preventDefault();
       api.settings();
-    } else if (e.code === "KeyR") {
+    } else if (e.code === "F5") {
       e.preventDefault();
       location.reload();
     }
