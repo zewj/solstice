@@ -52,8 +52,10 @@
     id: "eq-presets.off",
     title: "EQ: turn off",
     keywords: "equalizer",
-    run: () => {
+    run: async () => {
       eq.setEnabledState(false);
+      const id = await deviceId();
+      if (id) store.remove(`device:${id}`); // otherwise the preset comes back at next launch
       toast("EQ off");
     },
   });

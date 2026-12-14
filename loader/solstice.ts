@@ -84,7 +84,15 @@ const api = {
    */
   async graphql(name: string, variables: Record<string, unknown>): Promise<any> {
     if (!platform) throw new Error("solstice: not ready yet, await solstice.ready");
-    const op: [string, string] | undefined = (window as any).solsticeGql?.[name];
+    let op: [string, string] | undefined = (window as any).solsticeGql?.[name];
+    if (!op && /^\w+$/.test(name)) {
+      // Some operations (getAlbum...) live in Spotify's built-in V8 snapshot, not xpui.spa: read them from module source.
+      const re = new RegExp(`"${name}","(query|mutation)","([0-9a-f]{64})"`);
+      for (const id of api.findSource(re)) {
+        const m = Function.prototype.toString.call(api.require!.m[id]).match(re);
+        if (m) op = [m[1], m[2]];
+      }
+    }
     if (!op) throw new Error(`solstice: no GraphQL operation named ${name}`);
     return platform.getGraphQLLoader()({ name, operation: op[0], sha256Hash: op[1], value: null }, variables);
   },

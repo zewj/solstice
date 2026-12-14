@@ -5,7 +5,6 @@
 
   const NAME = "Playlist sorter";
   const NS = "playlist-sorter";
-
   // --- shared helpers (same block in every Library & playlists plugin; files load independently) ---
   const PAGE = 100;
   const LIKED = "liked";
@@ -52,7 +51,7 @@
   }
 
   const norm = (t) => {
-    const rel = t.album?.releaseDate ?? t.album?.date ?? t.album?.release ?? t.releaseDate;
+    const rel = t.release ?? t.album?.releaseDate ?? t.album?.date ?? t.album?.release ?? t.releaseDate;
     const relStr = typeof rel === "object" && rel ? rel.isoString ?? rel.year : rel;
     return {
       uri: t.uri,
@@ -227,6 +226,38 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
+  // --- release dates (same block in playlist-sorter, playlist-splitter, liked-filter) ---
+  // Playlist rows carry release.isoString (matched getAlbum on 10 of 10 albums live); Liked Songs rows don't,
+  // so the rest come from Spotify's own getAlbum query, cached per album uri.
+  const dateCache = solstice.storage("album-dates");
+  const gql = (name, vars) => solstice.graphql(name, vars); // the loader finds snapshot-only operations like getAlbum
+  /** Fills t.released (ms) for tracks that lack it. Unknown albums stay null and sort last. */
+  async function fillReleased(tracks) {
+    const cache = dateCache.get("byAlbum", {});
+    const need = [...new Set(tracks.filter((t) => t.released == null && t.albumUri && !(t.albumUri in cache)).map((t) => t.albumUri))];
+    if (need.length) solstice.ui.toast(`${NAME}: looking up ${need.length} album dates…`);
+    for (let i = 0; i < need.length; i += 8)
+      await Promise.all(
+        need.slice(i, i + 8).map(async (uri) => {
+          try {
+            const r = await gql("getAlbum", { uri, locale: "", offset: 0, limit: 1 });
+            const album = r?.data?.albumUnion;
+            if (!album) return console.warn(`[${NAME}] getAlbum`, uri, r);
+            cache[uri] = Date.parse(album.date?.isoString) || null;
+          } catch (e) {
+            console.warn(`[${NAME}] getAlbum`, uri, e);
+          }
+        }),
+      );
+    try {
+      dateCache.set("byAlbum", cache);
+    } catch (e) {
+      console.warn(`[${NAME}] date cache not saved`, e);
+    }
+    for (const t of tracks) if (t.released == null) t.released = cache[t.albumUri] ?? null;
+  }
+  // --- end release dates ---
+
   const KEYS = {
     released: ["release date", (t) => t.released],
     added: ["date added", (t) => t.addedAt],
@@ -263,6 +294,7 @@
       const [what, key] = KEYS[v.by];
       const tracks = await readTracks(v.uri);
       if (!tracks.length) return solstice.ui.toast(`${NAME}: that playlist is empty`);
+      if (v.by === "released") await fillReleased(tracks);
       if (tracks.every((t) => key(t) == null)) return solstice.ui.toast(`${NAME}: Spotify doesn't give the ${what} for these tracks`);
       const sorted = sortBy(tracks, key, v.desc ? -1 : 1);
       const name = lists.find((p) => p.uri === v.uri)?.name ?? "Playlist";
