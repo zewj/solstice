@@ -40,7 +40,7 @@ export function loadUserFiles() {
 const HOTKEYS: [string, string][] = [
   ["Alt+Shift+K", "command palette (every plugin action is there)"],
   ["Alt+Shift+O", "these settings"],
-  ["Alt+Shift+F5", "reload Spotify"],
+  ["Alt+Shift+F5", "reload Spotify (applies on/off changes)"],
 ];
 
 export function openSettings(version: string, status: () => string) {
@@ -59,7 +59,7 @@ export function openSettings(version: string, status: () => string) {
 
   const hint = document.createElement("p");
   hint.setAttribute("role", "status");
-  hint.textContent = "Add files to %APPDATA%\\solstice\\extensions, then reload.";
+  hint.textContent = "New or edited files in %APPDATA%\\solstice\\extensions need a full Spotify restart (tray icon, Quit).";
   hint.style.cssText = "margin:0 0 16px;color:var(--text-subdued,#b3b3b3);font-size:13px";
 
   const off = disabled();

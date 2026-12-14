@@ -1,0 +1,62 @@
+// Resume Position: remembers where you were in tracks and episodes over 10 minutes and offers to jump back
+// there when one starts again. Adds no palette commands.
+(async () => {
+  await solstice.ready;
+  const store = solstice.storage("resume-position");
+  const LONG = 10 * 60000;
+  const pos = (s) => s.positionAsOfTimestamp + (s.isPaused ? 0 : (Date.now() - s.timestamp) * (s.speed || 1));
+  const len = (s) => [s.item?.duration, s.duration].map((d) => (typeof d === "number" ? d : d?.milliseconds)).find((d) => d > 0);
+  const fmt = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  let lastUri = null;
+  let sampler = null;
+
+  // Saves the position every 5 s while a long track is current; forgets it in the last 30 s (finished).
+  function sample() {
+    try {
+      const s = solstice.player.state();
+      const uri = s?.item?.uri;
+      const p = pos(s);
+      if (uri !== lastUri || !Number.isFinite(p)) return;
+      const all = store.get("positions", {});
+      if (p > len(s) - 30000) delete all[uri];
+      else all[uri] = Math.floor(p);
+      store.set("positions", all);
+    } catch (e) {
+      console.warn("[resume-position]", e);
+    }
+  }
+
+  solstice.player.onChange((s) => {
+    try {
+      const uri = s?.item?.uri;
+      if (!uri || uri === lastUri) return;
+      lastUri = uri;
+      clearInterval(sampler);
+      sampler = null;
+      if (!(len(s) > LONG)) return;
+      const saved = store.get("positions", {})[uri];
+      if (!(saved > 30000)) return void (sampler = setInterval(sample, 5000));
+      // Sampling starts only once the dialog closes, so the 0:00 start doesn't overwrite the saved spot.
+      const { el } = solstice.ui.dialog({
+        title: "Resume where you left off?",
+        body: `${s.item.name ?? "This track"}: you stopped at ${fmt(saved)}.`,
+        buttons: [
+          { label: "Start over" },
+          {
+            label: `Resume at ${fmt(saved)}`,
+            primary: true,
+            onClick(close) {
+              close();
+              if (lastUri === uri) solstice.player.seek(saved);
+            },
+          },
+        ],
+      });
+      el.addEventListener("close", () => {
+        if (lastUri === uri && !sampler) sampler = setInterval(sample, 5000);
+      });
+    } catch (e) {
+      console.warn("[resume-position]", e);
+    }
+  });
+})();
