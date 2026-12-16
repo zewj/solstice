@@ -5,6 +5,7 @@
 // a tiny module like `let r=(0,i(62359).u)("PlayerAPI")`. We find those modules by their source text,
 // so nothing depends on minified names or module ids.
 
+import { mountNavButton, openPlugins } from "./plugins";
 import { loadUserFiles, openSettings } from "./settings";
 import { button, commands, confirmDialog, dialog, injectStyles, openPalette, storage, toast } from "./ui";
 
@@ -17,7 +18,7 @@ declare global {
   }
 }
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
@@ -117,6 +118,11 @@ const api = {
   /** Open the Solstice settings dialog (also Alt+Shift+O, or click the startup banner). */
   settings() {
     return openSettings(VERSION, () => status);
+  },
+
+  /** Open the Plugins view: every installed file with its description and an on/off switch (also the top-bar button). */
+  plugins() {
+    return openPlugins();
   },
 
   /** The platform object itself (getRegistry, getSettingsAPI, getEqualizerAPI, getHistory, ...). */
@@ -288,6 +294,7 @@ try {
 }
 
 commands.register({ id: "solstice.settings", title: "Solstice: settings", run: () => api.settings() });
+commands.register({ id: "solstice.plugins", title: "Solstice: plugins", run: () => api.plugins() });
 commands.register({ id: "solstice.reload", title: "Solstice: reload Spotify", run: () => location.reload() });
 // Hotkeys avoid Spotify's own Alt+Shift set (B like, S liked songs, R sidebar, U friends...); free: A E F G I K O T V W X Z, F5.
 // Separate guards: a bad user file or hotkey setup must not take down the API above.
@@ -295,6 +302,11 @@ try {
   loadUserFiles();
 } catch (e) {
   console.error("[solstice] user files", e);
+}
+try {
+  mountNavButton();
+} catch (e) {
+  console.error("[solstice] nav button", e);
 }
 try {
   document.addEventListener("keydown", (e) => {

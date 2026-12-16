@@ -18,7 +18,8 @@ Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`.
 
 | | |
 |---|---|
-| **Alt+Shift+O** (or click the startup banner) | Solstice settings: switch each theme or extension on or off |
+| **Alt+Shift+O** (or click the startup banner) | Solstice settings: version, status, hotkeys |
+| Puzzle button in the top bar, next to Home (or palette "Solstice: plugins") | Plugins: every installed theme and extension with its description, search, and an on/off switch for each |
 | **Alt+Shift+F5** | reload Spotify's window: applies on/off changes made in settings |
 
 `solstice apply` / `restore` patch or unpatch once. After `install`, the background watcher re-applies within 10 seconds of a `restore`, so use `uninstall` to really undo.
@@ -171,6 +172,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `solstice.findSource(regex)` | ids of modules whose code matches; reads text, runs nothing |
 | `solstice.graphql(name, vars)` | run one of Spotify's own GraphQL operations (116 in 1.3.13: `getAlbum`, `queryArtistOverview`, `queryArtistRelated`, `searchTracks`, `queryTrackCreditsGroupedModal`…); returns `{ data, errors }`. Names: `Object.keys(window.solsticeGql)` |
 | `solstice.settings()` | open the settings dialog |
+| `solstice.plugins()` | open the Plugins view |
 
 ## How it works
 

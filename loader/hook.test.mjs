@@ -28,12 +28,14 @@ const ctx = {
   __webpack_modules__: modules,
   solsticeFiles: ["a.css", "b.js", "off.js"],
   localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = v) },
+  MutationObserver: class { observe() {} }, requestAnimationFrame: (f) => setTimeout(f, 0),
   setTimeout, clearTimeout, setInterval, clearInterval, Date, console, Symbol, Promise, Object, Function, Array, RegExp,
   document: {
     head: { appendChild: (e) => injected.push(e.href) },
     body: { appendChild: (e) => (e.tag === "script" || e.tag === "link" ? injected.push(e.src ?? e.href) : banners.push(e)), children: [] },
     addEventListener() {},
     getElementById: (id) => (id === "main" ? main : null),
+    querySelector: () => null, // no top bar yet: the Plugins button waits for it
     createElement: el,
     getElementsByTagName: () => [],
   },
