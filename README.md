@@ -193,4 +193,5 @@ $env:CARGO_HOME = "$env:USERPROFILE\.cargo"   # only if the default CARGO_HOME i
 cargo test --release
 cargo build --release                          # target\release\solstice.exe + solstice-watch.exe
 node loader/hook.test.mjs <xpui-snapshot.js from xpui.spa> dist/solstice.js
+node loader/plugin-meta.test.mjs
 ```
