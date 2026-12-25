@@ -31,33 +31,78 @@
     }
   };
 
-  async function apply(name, quiet) {
-    const [title, gains] = PRESETS[name];
+  const saved = (id) => {
+    const name = id && store.get(`device:${id}`, null);
+    return Object.hasOwn(PRESETS, name) ? name : "";
+  };
+
+  // Returns the id of the device the preset was remembered for, null if Spotify named none.
+  async function apply(name) {
+    const gains = PRESETS[name][1];
     const filters = await eq.getFilters();
     if (!Array.isArray(filters) || filters.length !== gains.length) {
       console.warn("[eq-presets] unexpected filters", filters);
-      return toast("EQ: Spotify's equalizer changed shape, preset not applied");
+      throw new Error("Spotify's equalizer changed shape, preset not applied");
     }
-    eq.setEnabledState(true);
-    filters.forEach((f, i) => eq.setFilterGain(f.key, gains[i]));
+    await eq.setEnabledState(true);
+    await Promise.all(filters.map((f, i) => eq.setFilterGain(f.key, gains[i])));
     const id = await deviceId();
     if (id) store.set(`device:${id}`, name);
-    if (!quiet) toast(`${title.replace("EQ: ", "EQ set to ")}`);
+    return id;
+  }
+
+  async function off() {
+    await eq.setEnabledState(false);
+    const id = await deviceId();
+    if (id) store.remove(`device:${id}`); // otherwise the preset comes back on the next switch to this device
   }
 
   for (const [name, [title]] of Object.entries(PRESETS)) {
-    solstice.commands.register({ id: `eq-presets.${name}`, title, keywords: "equalizer", run: () => apply(name) });
+    solstice.commands.register({
+      id: `eq-presets.${name}`,
+      title,
+      keywords: "equalizer",
+      run: async () => {
+        await apply(name);
+        page?.refresh();
+        toast(title.replace("EQ: ", "EQ set to "));
+      },
+    });
   }
   solstice.commands.register({
     id: "eq-presets.off",
     title: "EQ: turn off",
     keywords: "equalizer",
     run: async () => {
-      eq.setEnabledState(false);
-      const id = await deviceId();
-      if (id) store.remove(`device:${id}`); // otherwise the preset comes back on the next switch to this device
+      await off();
+      page?.refresh();
       toast("EQ off");
     },
+  });
+
+  const page = solstice.settings?.register?.({
+    file: "eq-presets.js",
+    fields: [
+      {
+        type: "select",
+        label: "Preset for this output device",
+        help: "Comes back when you switch to this device again. No preset turns Spotify's equalizer off.",
+        options: [
+          { value: "", label: "No preset" },
+          { value: "flat", label: "Flat" },
+          { value: "bass", label: "Bass boost" },
+          { value: "treble", label: "Treble boost" },
+          { value: "vocal", label: "Vocal" },
+        ],
+        get: async () => saved(await deviceId()),
+        set: async (name) => {
+          if (!name) return off();
+          if (!Object.hasOwn(PRESETS, name)) throw new Error("There is no such preset.");
+          if (!(await apply(name))) throw new Error("The preset is on, but Spotify didn't name the output device to remember it for.");
+        },
+      },
+    ],
+    hideCommands: [...Object.keys(PRESETS), "off"].map((name) => `eq-presets.${name}`),
   });
 
   // On a device change after load, switch to the preset remembered for the new default device (headphones, speakers...).
@@ -69,8 +114,9 @@
     const first = last === null;
     last = id;
     if (first) return;
-    const saved = store.get(`device:${id}`, null);
-    if (saved && PRESETS[saved]) apply(saved, true).catch((e) => console.warn("[eq-presets]", e));
+    page?.refresh();
+    const name = saved(id);
+    if (name) apply(name).catch((e) => toast(`EQ: ${e.message}`));
   };
   check();
   setInterval(check, 10000);

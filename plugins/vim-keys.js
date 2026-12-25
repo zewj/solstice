@@ -100,14 +100,33 @@
     true,
   );
 
+  function setOn(value) {
+    store.set("on", value);
+    on = value;
+    if (!on) document.querySelector("[data-solstice-vim]")?.removeAttribute("data-solstice-vim");
+  }
+
+  const settings = solstice.settings?.register?.({
+    file: "vim-keys.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Use Vim keys",
+        help: "j and k move through track rows, Enter plays, gg and G jump to the first and last row, / goes to search. Ignored while you type or a dialog or menu is open.",
+        get: () => on,
+        set: setOn,
+      },
+    ],
+    hideCommands: ["vim-keys.toggle"],
+  });
+
   solstice.commands.register({
     id: "vim-keys.toggle",
     title: "Vim keys: turn on / off",
     keywords: "keyboard j k navigation",
     run: () => {
-      on = !on;
-      store.set("on", on);
-      if (!on) document.querySelector("[data-solstice-vim]")?.removeAttribute("data-solstice-vim");
+      setOn(!on);
+      settings?.refresh();
       solstice.ui.toast(on ? "Vim keys on: j/k move, Enter plays, gg/G jump, / searches" : "Vim keys off");
     },
   });

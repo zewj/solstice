@@ -57,20 +57,38 @@
     else if (s.isPaused && !last.isPaused && s.item.uri === last.item?.uri) send("pause", s);
   });
 
+  const config = () => store.get("config", { base: "", id: "", events: { start: true, pause: true } });
+  const save = (patch) => store.set("config", { ...config(), ...patch });
+  async function test(url) {
+    try {
+      await fire(url, { event: "test", title: "Solstice test", artist: "Solstice" });
+    } catch (e) {
+      throw new Error(`Couldn't reach it: ${e?.message ?? e}`);
+    }
+    return "Sent. Check the automation's trace in Home Assistant.";
+  }
+  const INVALID = "Enter an http(s) address (without a user:password@ part) and a webhook ID.";
+  const HOW =
+    "In Home Assistant, add an automation with a Webhook trigger using this ID. Event, title, artist, album and uri " +
+    "arrive as {{ trigger.query.title }} etc.";
+  const TRACE = "Spotify can't read Home Assistant's reply, so check the automation's trace.";
+  const HTTPS = "Use your Home Assistant's https address, such as Nabu Casa or your own certificate; plain http only works for localhost.";
+  const PLAIN = "The webhook ID works like a password and is kept in Spotify's localStorage as plain text.";
+
   function setup() {
-    const cfg = store.get("config", { base: "", id: "", events: { start: true, pause: true } });
+    const cfg = config();
     const field = "display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:8px;border-radius:6px;border:1px solid var(--essential-subdued,#7c7c7c);background:var(--background-base,#121212);color:inherit;font:inherit";
-    const input = (text, value, placeholder) => {
+    const input = (text, type, value, placeholder) => {
       const l = document.createElement("label");
       l.style.cssText = "display:block;margin-top:12px";
       l.textContent = text;
-      const i = Object.assign(document.createElement("input"), { type: "text", value, placeholder, spellcheck: false });
+      const i = Object.assign(document.createElement("input"), { type, value, placeholder, spellcheck: false, autocomplete: "off" });
       i.style.cssText = field;
       l.append(i);
       return [l, i];
     };
-    const [baseL, base] = input("Home Assistant address", cfg.base, "https://example.ui.nabu.casa");
-    const [idL, id] = input("Webhook ID", cfg.id, "spotify_now_playing");
+    const [baseL, base] = input("Home Assistant address", "text", cfg.base, "https://example.ui.nabu.casa");
+    const [idL, id] = input("Webhook ID", "password", cfg.id, "spotify_now_playing");
     baseL.style.marginTop = "0";
 
     const set = document.createElement("fieldset");
@@ -87,11 +105,7 @@
 
     const note = document.createElement("p");
     note.style.cssText = "color:var(--text-subdued,#b3b3b3);font-size:13px;margin:12px 0 0";
-    note.textContent =
-      "In Home Assistant, add an automation with a Webhook trigger using this ID. Event, title, artist, album and uri " +
-      "arrive as {{ trigger.query.title }} etc. Spotify can't read Home Assistant's reply, so check the automation's trace. " +
-      "Use your Home Assistant's https address, such as Nabu Casa or your own certificate; plain http only works for localhost. The webhook ID works like a password and is kept " +
-      "in Spotify's localStorage as plain text.";
+    note.textContent = [HOW, TRACE, HTTPS, PLAIN].join(" ");
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.style.cssText = "margin:12px 0 0";
@@ -99,7 +113,7 @@
     body.append(baseL, idL, set, note, status);
 
     const url = () => hookUrl(base.value.trim(), id.value.trim());
-    const invalid = () => (status.textContent = "Enter an http(s) address (without a user:password@ part) and a webhook ID.");
+    const invalid = () => (status.textContent = INVALID);
     solstice.ui.dialog({
       title: "Home Assistant",
       body,
@@ -111,10 +125,9 @@
             if (!url()) return void invalid();
             status.textContent = "Sending…";
             try {
-              await fire(url(), { event: "test", title: "Solstice test", artist: "Solstice" });
-              status.textContent = "Sent. Check the automation's trace in Home Assistant.";
+              status.textContent = await test(url());
             } catch (e) {
-              status.textContent = `Couldn't reach it: ${e?.message ?? e}`;
+              status.textContent = e.message;
             }
           },
         },
@@ -124,12 +137,13 @@
           primary: true,
           onClick: (close) => {
             if (!url()) return void invalid();
-            store.set("config", {
+            save({
               base: base.value.trim(),
               id: id.value.trim(),
               events: Object.fromEntries(boxes.map(([k, c]) => [k, c.checked])),
             });
             close();
+            page?.refresh();
             toast("saved");
           },
         },
@@ -142,6 +156,52 @@
     id: "home-assistant.off",
     title: "Home Assistant: turn off",
     keywords: "hass webhook disable",
-    run: () => (store.remove("config"), toast("off, setup removed")),
+    run: () => (store.remove("config"), page?.refresh(), toast("off, setup removed")),
+  });
+
+  const page = solstice.settings?.register?.({
+    file: "home-assistant.js",
+    fields: [
+      {
+        type: "text",
+        label: "Address",
+        help: `${HTTPS} Sending starts once the address and webhook ID are both set.`,
+        placeholder: "https://example.ui.nabu.casa",
+        get: () => config().base,
+        set(v) {
+          if (!hookUrl(v.trim(), "x")) throw new Error("Enter an http(s) address without a user:password@ part.");
+          save({ base: v.trim() });
+        },
+      },
+      {
+        type: "secret",
+        label: "Webhook ID",
+        help: `${HOW} ${PLAIN} "Turn off" erases it.`,
+        get: () => config().id,
+        set(v) {
+          if (!v.trim()) throw new Error("Enter a webhook ID.");
+          save({ id: v.trim() });
+        },
+      },
+      ...Object.entries(EVENTS).map(([k, label]) => ({
+        type: "toggle",
+        label,
+        get: () => !!config().events?.[k],
+        set: (on) => save({ events: { ...config().events, [k]: on } }),
+      })),
+      {
+        type: "button",
+        label: "Connection",
+        button: "Send test",
+        help: TRACE,
+        run() {
+          const { base, id } = config();
+          const url = hookUrl(base, id);
+          if (!url) throw new Error(INVALID);
+          return test(url);
+        },
+      },
+    ],
+    hideCommands: ["home-assistant.setup"],
   });
 })();

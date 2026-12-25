@@ -28,6 +28,34 @@
     return m ? `spotify:${m[1]}:${m[2]}` : null;
   }
 
+  const playlist = (name) => (text) => {
+    const uri = toUri(text);
+    if (!uri) throw new Error(`${name} needs a Spotify link or spotify: URI.`);
+    return uri;
+  };
+  const minutes = (name, max) => (value) => {
+    const n = Math.round(Number(value));
+    if (!(n >= 1 && n <= max)) throw new Error(`${name} must be a whole number from 1 to ${max}.`);
+    return n;
+  };
+  const parse = {
+    focus: playlist("Focus playlist"),
+    break: playlist("Break playlist"),
+    focusMin: minutes("Focus minutes", 240),
+    breakMin: minutes("Break minutes", 120),
+  };
+  /** Checks and stores some or all of the settings; stores nothing if one is invalid. */
+  function save(changes) {
+    const next = { ...cfg() };
+    for (const [key, value] of Object.entries(changes)) next[key] = parse[key](value);
+    store.set("config", next);
+  }
+  function playingUri() {
+    const uri = solstice.player.state()?.context?.uri;
+    if (!uri) throw new Error("Nothing is playing from a playlist right now.");
+    return uri;
+  }
+
   function field(id, labelText, value, extra) {
     const wrap = document.createElement("div");
     wrap.style.cssText = "margin-bottom:12px";
@@ -46,11 +74,13 @@
     const use = solstice.ui.button(
       "Use what's playing",
       false,
-      guard(() => {
-        const uri = solstice.player.state()?.context?.uri;
-        if (uri) f.input.value = uri;
-        else error.textContent = "Nothing is playing from a playlist right now.";
-      }),
+      () => {
+        try {
+          f.input.value = playingUri();
+        } catch (e) {
+          error.textContent = e.message;
+        }
+      },
     );
     use.style.marginTop = "6px";
     f.wrap.append(use);
@@ -77,15 +107,12 @@
           label: thenStart ? "Save and start" : "Save",
           primary: true,
           onClick: guard((close) => {
-            const next = {
-              focus: toUri(focus.input.value),
-              break: toUri(brk.input.value),
-              focusMin: Math.round(Number(fMin.input.value)),
-              breakMin: Math.round(Number(bMin.input.value)),
-            };
-            if (!next.focus || !next.break) return (error.textContent = "Both playlists need a Spotify link or spotify: URI.");
-            if (!(next.focusMin > 0 && next.breakMin > 0)) return (error.textContent = "Minutes must be whole numbers above 0.");
-            store.set("config", next);
+            try {
+              save({ focus: focus.input.value, break: brk.input.value, focusMin: fMin.input.value, breakMin: bMin.input.value });
+            } catch (e) {
+              return (error.textContent = e.message);
+            }
+            page?.refresh();
             close();
             if (thenStart) start();
           }),
@@ -148,5 +175,22 @@
       const min = Math.max(0, Math.ceil((session.endsAt - Date.now()) / 60000));
       solstice.ui.toast(`${session.phase === "focus" ? "Focus" : "Break"}: ${min} min left`);
     },
+  });
+
+  const setting = (key) => ({ get: () => cfg()[key], set: (value) => save({ [key]: value }) });
+  const placeholder = "Playlist link or spotify: URI";
+  const fromPlayer = (key, label) => ({ type: "button", label, button: "Use what's playing", run: () => (save({ [key]: playingUri() }), "Saved.") });
+  const help = "A change applies from the next phase.";
+  const page = solstice.settings?.register?.({
+    file: "focus-mode.js",
+    fields: [
+      { type: "text", label: "Focus playlist", placeholder, ...setting("focus") },
+      fromPlayer("focus", "Focus playlist from the player"),
+      { type: "text", label: "Break playlist", placeholder, ...setting("break") },
+      fromPlayer("break", "Break playlist from the player"),
+      { type: "number", label: "Focus minutes", min: 1, max: 240, step: 1, help, ...setting("focusMin") },
+      { type: "number", label: "Break minutes", min: 1, max: 120, step: 1, help, ...setting("breakMin") },
+    ],
+    hideCommands: ["focus-mode.setup"],
   });
 })();
