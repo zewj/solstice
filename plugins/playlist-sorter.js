@@ -264,8 +264,8 @@
   const KEYS = {
     released: ["release date", (t) => t.released],
     added: ["date added", (t) => t.addedAt],
-    title: ["title", (t) => t.name.toLowerCase()],
-    artist: ["artist", (t) => (t.artists[0] ?? "").toLowerCase()],
+    title: ["title", (t) => t.name.toLowerCase() || null],
+    artist: ["artist", (t) => (t.artists[0] ?? "").toLowerCase() || null],
     duration: ["duration", (t) => t.ms],
   };
   // Missing values always sort last.
@@ -276,6 +276,8 @@
       if (x == null || y == null) return (x == null) - (y == null);
       return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir;
     });
+
+  const rowIds = (tracks) => tracks.map((t) => t.uid).join();
 
   solstice.commands.register({
     id: "playlist-sorter.sort",
@@ -311,23 +313,37 @@
       }
 
       if (tracks.some((t) => !t.uid)) throw oops("reorder (Spotify gave no track uids); try a sorted copy", tracks[0]);
+      // Saving an undo here would replace the real old order with the sorted one.
+      if (rowIds(sorted) === rowIds(tracks)) return solstice.ui.toast(`${NAME}: "${name}" is already sorted by ${what}`);
       const ok = await solstice.ui.confirm(
         "Reorder this playlist?",
         `This reorders "${name}" itself (${sorted.length} tracks), not a copy. You can undo it from the palette: "${NAME}: undo last in-place sort".`,
         "Reorder",
       );
       if (!ok) return;
-      if (!save(`undo:${v.uri}`, tracks.map(({ uri, uid }) => ({ uri, uid })))) return;
+      if (reordering) return solstice.ui.toast(`${NAME}: still reordering, try again when it's done`);
+      if (rowIds(await readTracks(v.uri)) !== rowIds(tracks))
+        return solstice.ui.toast(`${NAME}: the playlist changed in the meantime, nothing was moved; sort it again`);
+      // After a reorder that stopped halfway, the saved undo still holds the real old order: keep it.
+      const old = store.get(`partial:${v.uri}`, false) ? store.get(`undo:${v.uri}`, null) : null;
+      const rows = new Set(tracks.map((t) => t.uid));
+      const keep = old?.length === rows.size && old.every((t) => rows.has(t.uid));
+      if (!keep && !save(`undo:${v.uri}`, tracks.map(({ uri, uid }) => ({ uri, uid })))) return;
+      if (!save(`partial:${v.uri}`, true)) return;
       solstice.ui.toast(`${NAME}: reordering ${sorted.length} tracks…`);
       await reorder(v.uri, sorted);
       const after = (await readTracks(v.uri)).map((t) => t.uri).join();
       if (after !== sorted.map((t) => t.uri).join()) throw oops("confirm the new order; try a sorted copy", after);
+      store.remove(`partial:${v.uri}`);
       solstice.ui.toast(`${NAME}: sorted "${name}" by ${what}`);
     }),
   });
 
   // Chain from the back: each track goes right before its successor, ending in full target order.
+  let reordering = false;
   async function reorder(uri, order) {
+    if (reordering) throw oops("start: another reorder is still running");
+    reordering = true;
     const n = order.length - 1;
     let i = n - 1;
     try {
@@ -337,6 +353,8 @@
       }
     } catch (e) {
       throw oops(`finish reordering (moved ${n - 1 - i} of ${n})`, e);
+    } finally {
+      reordering = false;
     }
   }
 
@@ -354,11 +372,14 @@
       // Tracks added or removed since the sort: their uids no longer line up, so replaying could misplace rows.
       if (!order || order.length !== now.size || order.some((t) => !now.has(t.uid)))
         return solstice.ui.toast(`${NAME}: the playlist changed since the sort; can't restore the old order`);
+      if (reordering) return solstice.ui.toast(`${NAME}: still reordering, try again when it's done`);
+      if (!save(`partial:${v.uri}`, true)) return;
       solstice.ui.toast(`${NAME}: restoring ${order.length} tracks…`);
       await reorder(v.uri, order);
       const after = (await readTracks(v.uri)).map((t) => t.uid).join();
       if (after !== order.map((t) => t.uid).join()) throw oops("confirm the restored order (undo kept, try again)", after);
       store.remove(`undo:${v.uri}`);
+      store.remove(`partial:${v.uri}`);
       solstice.ui.toast(`${NAME}: restored the old order`);
     }),
   });

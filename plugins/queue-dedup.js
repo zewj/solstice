@@ -10,17 +10,22 @@
     keywords: "duplicate queue clean",
     async run() {
       const api = solstice.player.api;
-      const q = await api.getQueue();
+      let q;
+      try {
+        q = await api.getQueue();
+      } catch (e) {
+        q = e;
+      }
       const items = [...(q?.queued ?? []), ...(q?.nextUp ?? [])];
       if (!Array.isArray(q?.queued) || !items.every((i) => typeof i?.uri === "string")) {
         console.warn("[queue-dedup] getQueue returned", q);
         return toast("couldn't read the queue (Spotify changed?)");
       }
-      const seen = new Set();
+      const kept = new Map(); // uri -> the copy that stays
       const dupes = items.filter((i) => {
-        if (seen.has(i.uri)) return true;
-        seen.add(i.uri);
-        return false;
+        if (!kept.has(i.uri)) return void kept.set(i.uri, i);
+        // The same row listed twice: removing its uid would take the kept copy too.
+        return !i.uid || i.uid !== kept.get(i.uri).uid;
       });
       if (!dupes.length) return toast("no duplicates");
       // Without a uid Spotify can't tell the copies apart and might remove the one we keep.
@@ -28,7 +33,12 @@
         console.warn("[queue-dedup] items without uid", dupes);
         return toast("queue items have no uid, not removing (Spotify changed?)");
       }
-      await api.removeFromQueue(dupes.map(({ uri, uid }) => ({ uri, uid })));
+      try {
+        await api.removeFromQueue(dupes.map(({ uri, uid }) => ({ uri, uid })));
+      } catch (e) {
+        console.warn("[queue-dedup] removeFromQueue failed", e);
+        return toast("couldn't remove the duplicates (Spotify changed?)");
+      }
       toast(`removed ${dupes.length} duplicate${dupes.length > 1 ? "s" : ""}`);
     },
   });

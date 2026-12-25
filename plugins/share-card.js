@@ -7,7 +7,7 @@
   const SIZE = 1080;
 
   const coverUrl = (item) => {
-    const imgs = item?.album?.images || item?.images || [];
+    const imgs = item?.images?.length ? item.images : item?.album?.images || [];
     const url = (imgs.find((i) => i.label === "xlarge") || imgs.find((i) => i.label === "large") || imgs[0])?.url;
     return url?.startsWith("spotify:image:") ? `https://i.scdn.co/image/${url.slice(14)}` : url || null;
   };
@@ -52,9 +52,17 @@
   // Cut text to fit `max` px, ending in an ellipsis.
   function fit(ctx, text, max) {
     if (ctx.measureText(text).width <= max) return text;
-    let s = text;
-    while (s && ctx.measureText(s + "…").width > max) s = s.slice(0, -1);
-    return s.trimEnd() + "…";
+    // Whole graphemes, so an emoji or accented letter is never cut in half.
+    const chars = Array.from(new Intl.Segmenter().segment(text), (x) => x.segment);
+    while (chars.length && ctx.measureText(chars.join("") + "…").width > max) chars.pop();
+    return chars.join("").trimEnd() + "…";
+  }
+
+  // A canvas has no dir="auto": take the direction of the first letter, or the ellipsis lands on the wrong side of an RTL title.
+  function line(ctx, text, y) {
+    const first = text.match(/\p{L}/u)?.[0] ?? "";
+    ctx.direction = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u.test(first) ? "rtl" : "ltr";
+    ctx.fillText(fit(ctx, text, SIZE - 160), SIZE / 2, y);
   }
 
   async function draw(item) {
@@ -83,10 +91,10 @@
     ctx.textAlign = "center";
     ctx.fillStyle = "#fff";
     ctx.font = `700 56px ${font}`;
-    ctx.fillText(fit(ctx, item.name || "", SIZE - 160), SIZE / 2, 880);
+    line(ctx, item.name || "", 880);
     ctx.fillStyle = "rgba(255,255,255,.8)";
     ctx.font = `400 38px ${font}`;
-    ctx.fillText(fit(ctx, (item.artists || []).map((a) => a.name).join(", "), SIZE - 160), SIZE / 2, 940);
+    line(ctx, (item.artists || []).map((a) => a.name).join(", "), 940);
     return c;
   }
 
@@ -109,7 +117,8 @@
     keywords: "share picture png cover image copy",
     async run() {
       const item = solstice.player.state()?.item;
-      if (!item?.name || !coverUrl(item)) return toast("nothing playing");
+      if (!item?.name) return toast("nothing playing");
+      if (!coverUrl(item)) return toast("this track has no cover art");
       let canvas, blob;
       try {
         canvas = await draw(item);

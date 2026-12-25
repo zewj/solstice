@@ -29,7 +29,7 @@
 
   async function run(build) {
     const cur = current();
-    if (!cur) return toast("nothing playing");
+    if (!cur) return toast(solstice.player.state()?.item ? "this item has no link (local file?)" : "nothing playing");
     const url = build(...cur);
     if (!url) return toast("song.link only covers music tracks");
     toast((await copy(url)) ? `copied ${url}` : `couldn't copy; the link is ${url}`);

@@ -46,7 +46,7 @@
 
   async function run() {
     const f = form();
-    solstice.ui.dialog({
+    const d = solstice.ui.dialog({
       title: "Move playlists into a folder",
       body: f.wrap,
       buttons: [
@@ -66,6 +66,7 @@
               console.warn("[folders-plus]", e);
               return void (f.status.textContent = "Couldn't read your library (Spotify changed?)");
             }
+            if (!d.el.open) return; // cancelled, or a second click already went on, while the library was read
             const same = tree.folders.filter((x) => x.name === name);
             const target = same[0];
             const picks = tree.playlists.filter(

@@ -7,6 +7,7 @@
   const STEP = 0.05;
   const clamp = (v) => Math.min(1, Math.max(0, v));
   let lastUri = null;
+  let silent = false; // a track change was left alone because the volume was at 0
   let chain = Promise.resolve(); // one apply at a time: a fast skip must not read the volume mid-set
   const queue = (uri) => (chain = chain.then(() => apply(uri)).catch((e) => console.warn("[volume-per-track]", e)));
 
@@ -20,13 +21,18 @@
       console.warn("[volume-per-track] getVolume returned", now);
       return toast("couldn't read the volume (Spotify changed?)");
     }
+    const applied = store.get("applied", null);
+    // Muted by you: an offset must not make sound. Base stays stored, since unmuting brings back the volume we set.
+    if (now === 0 && applied !== 0) return void (silent = true);
+    const fresh = silent && applied != null && Math.abs(now - applied) > 0.005; // a new level instead of an unmute
+    silent = false;
     // You changed the volume yourself since we set it: shift your normal by the same amount, keep the offset undoable.
-    if (base != null) base = clamp(base + now - store.get("applied", now));
+    if (base != null && !fresh) base = clamp(base + now - (applied ?? now));
     else base = now;
     const vol = clamp(base + off);
     // Stored first (a full storage must not leave an offset nobody undoes); put back if the volume didn't take,
     // so a failed set can't shift your normal by the offset.
-    const prev = { base: store.get("base", null), applied: store.get("applied", null) };
+    const prev = { base: store.get("base", null), applied };
     const put = (b, a) => (b == null ? (store.remove("base"), store.remove("applied")) : (store.set("base", b), store.set("applied", a)));
     put(off ? base : null, vol);
     try {

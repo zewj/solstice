@@ -229,18 +229,16 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
-  // "Song Title - 2016 Remaster (Live)" -> "song title"
-  const base = (s) =>
-    String(s ?? "")
-      .toLowerCase()
-      .replace(/\s*[([].*?[)\]]/g, "")
-      .replace(/\s+-\s+.*$/, "")
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim();
   // Same base() but different full title = the suffix base() strips differs (Live, Remix, Remaster, Acoustic...).
-  const clean = (s) => String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // A title of only symbols ("???") keeps them, else it would equal every other such title.
+  const clean = (s) => {
+    const low = String(s ?? "").toLowerCase();
+    return low.replace(/[^\p{L}\p{N}]+/gu, " ").trim() || low.trim();
+  };
+  // "Song Title - 2016 Remaster (Live)" -> "song title"; "(Intro)" -> "intro"
+  const base = (s) => clean(String(s ?? "").replace(/\s*[([].*?[)\]]/g, "").replace(/\s+-\s+.*$/, "")) || clean(s);
 
-  /** A playable track with the same base title and first artist, or null. */
+  /** A playable track with the same base title and first artist (the same version if there is one), or null. */
   async function findReplacement(t) {
     const r = await solstice.graphql("searchTracks", {
       searchTerm: `${base(t.name)} ${t.artists[0] ?? ""}`, offset: 0, limit: 10, numberOfTopResults: 5,
@@ -249,14 +247,17 @@
     const items = r?.data?.searchV2?.tracksV2?.items;
     if (!Array.isArray(items)) throw oops("search Spotify", r);
     const artist = (t.artists[0] ?? "").toLowerCase();
-    for (const { item } of items) {
-      const d = item?.data;
+    let other = null;
+    for (const i of items) {
+      const d = i?.item?.data;
       if (!d?.uri || d.uri === t.uri || d.playability?.playable !== true) continue;
       if (base(d.name) !== base(t.name)) continue;
       if ((d.artists?.items?.[0]?.profile?.name ?? "").toLowerCase() !== artist) continue;
-      return { uri: d.uri, name: d.name, album: d.albumOfTrack?.name ?? "" };
+      const rep = { uri: d.uri, name: d.name, album: d.albumOfTrack?.name ?? "" };
+      if (clean(d.name) === clean(t.name)) return rep;
+      other ??= rep;
     }
-    return null;
+    return other;
   }
 
   solstice.commands.register({
@@ -284,7 +285,14 @@
           lines.push(`${label(n)}: local file, nothing to search for`);
           continue;
         }
-        const rep = await findReplacement(n).catch((e) => (console.warn(`[${NAME}]`, e), null));
+        let rep;
+        try {
+          rep = await findReplacement(n);
+        } catch (e) {
+          console.warn(`[${NAME}]`, e);
+          lines.push(`${label(n)}: search failed, scan again later`);
+          continue;
+        }
         if (rep) found.push({ n, rep });
         else lines.push(`${label(n)}: no playable copy found`);
       }
@@ -293,7 +301,7 @@
         const all = [...found.map(({ n, rep }) => `${label(n)} → ${rep.name} (${rep.album})`), ...lines];
         return solstice.ui.dialog({
           title: `${dead.length} dead track${dead.length > 1 ? "s" : ""}`,
-          body: listBody(pl.owned ? "None of these has a playable copy:" : "This isn't your playlist, so nothing can be replaced:", all),
+          body: listBody(pl.owned ? "No playable copy to swap in:" : "This isn't your playlist, so nothing can be replaced:", all),
           buttons: [{ label: "Close", primary: true }],
         });
       }

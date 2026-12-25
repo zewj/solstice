@@ -1,5 +1,5 @@
 // Smart playlists: rules over your Liked Songs (artist is/contains, liked after, duration, explicit) that
-// rebuild into a real playlist on demand. Rebuilding replaces that playlist's contents.
+// rebuild into a real playlist on demand. Rebuilding replaces that playlist's contents (it asks before removing tracks).
 //   Palette: "Smart playlists: new smart playlist", "Smart playlists: rebuild all", "Smart playlists: rebuild one", "Smart playlists: delete a rule"
 (async () => {
   await solstice.ready;
@@ -236,9 +236,9 @@
     const names = t.artists.map((a) => a.toLowerCase());
     if (r.artistMode === "is" && !names.includes(q)) return false;
     if (r.artistMode === "contains" && !names.some((a) => a.includes(q))) return false;
-    if (r.after && !(t.addedAt >= Date.parse(r.after))) return false;
+    if (r.after && !(t.addedAt >= Date.parse(`${r.after}T00:00:00`))) return false;
     if (r.minMin !== "" && !(t.ms >= r.minMin * 60000)) return false;
-    if (r.maxMin !== "" && !(t.ms <= r.maxMin * 60000)) return false;
+    if (r.maxMin !== "" && !(t.ms != null && t.ms <= r.maxMin * 60000)) return false;
     if (r.explicit === "only" && !t.explicit) return false;
     if (r.explicit === "none" && t.explicit) return false;
     return true;
@@ -272,6 +272,19 @@
     const want = new Set(uris);
     const keep = new Set();
     const drop = (old ?? []).filter((t) => !want.has(t.uri) || keep.has(t.uri) || (keep.add(t.uri), false));
+    // Tracks added by hand look the same as tracks that stopped matching, so ask before removing any.
+    const gone = drop.filter((t) => !want.has(t.uri)).length;
+    if (
+      gone &&
+      !(await solstice.ui.confirm(
+        `Rebuild "${rule.name}"?`,
+        `${gone} of its ${old.length} tracks don't match the rule and will be removed, including any you added yourself.`,
+        "Remove and rebuild",
+      ))
+    ) {
+      solstice.ui.toast(`${NAME}: left "${rule.name}" unchanged`);
+      return null;
+    }
     await addTracks(rule.target, uris.filter((u) => !keep.has(u)));
     if (drop.length) await removeRows(rule.target, drop);
     return uris.length;

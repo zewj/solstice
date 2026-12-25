@@ -256,9 +256,15 @@
       if (!url) continue;
       seen.add(t.album.uri);
       urls.push(url);
-      if (urls.length >= max) break;
+      if (urls.length >= max * 3) break; // spares for covers that fail to load
     }
-    return (await Promise.all(urls.map(load))).filter(Boolean);
+    const imgs = [];
+    for (let i = 0; i < urls.length && imgs.length < max; ) {
+      const batch = urls.slice(i, i + max - imgs.length);
+      i += batch.length;
+      imgs.push(...(await Promise.all(batch.map(load))).filter(Boolean));
+    }
+    return imgs;
   }
 
   function draw(style, imgs) {
@@ -278,8 +284,12 @@
       g.fillRect(0, 0, SIZE, SIZE);
     } else {
       const n = style === "grid3" ? 3 : 2;
-      const cell = SIZE / n;
-      for (let i = 0; i < n * n; i++) g.drawImage(imgs[i % imgs.length], (i % n) * cell, Math.floor(i / n) * cell, cell, cell);
+      // Whole pixels: GPU canvases blend fractional edges with the empty background, leaving dark lines between cells.
+      const edge = (k) => Math.round((k * SIZE) / n);
+      for (let i = 0; i < n * n; i++) {
+        const x = i % n, y = Math.floor(i / n);
+        g.drawImage(imgs[i % imgs.length], edge(x), edge(y), edge(x + 1) - edge(x), edge(y + 1) - edge(y));
+      }
     }
     return c;
   }
@@ -288,8 +298,11 @@
 
   /** Uploads like Spotify's own edit-details dialog: uploadImage(jpeg) -> token, then updateDetails(uri, {imageUploadToken}). */
   async function upload(uri, canvas) {
-    let blob = await jpeg(canvas, 0.9);
-    if (blob && blob.size > 256 * 1024) blob = await jpeg(canvas, 0.7); // shortcut: Spotify's public API caps covers at 256 KB; assume the same here
+    let blob;
+    for (const q of [0.9, 0.7, 0.5, 0.3]) {
+      blob = await jpeg(canvas, q);
+      if (!blob || blob.size <= 256 * 1024) break; // shortcut: Spotify's public API caps covers at 256 KB; assume the same here
+    }
     if (!blob) throw oops("export the image", canvas);
     const token = await solstice.playlists.uploadImage(blob);
     if (typeof token !== "string" || !token) throw oops("upload the image", token);
@@ -322,7 +335,9 @@
       const img = Object.assign(document.createElement("img"), { src: canvas.toDataURL("image/jpeg", 0.9), alt: `Cover preview for ${name}`, width: 320, height: 320 });
       img.style.cssText = "border-radius:4px;aspect-ratio:1";
       const note = Object.assign(document.createElement("p"), {
-        textContent: imgs.length < (v.style === "grid3" ? 9 : 4) && v.style !== "gradient" ? `Only ${imgs.length} different albums, so some repeat.` : "",
+        textContent:
+          (imgs.length < (v.style === "grid3" ? 9 : 4) && v.style !== "gradient" ? `Only ${imgs.length} different album covers available, so some repeat. ` : "") +
+          "This replaces the playlist's current cover and can't be undone here.",
       });
       note.style.cssText = "margin:0;color:var(--text-subdued,#b3b3b3);font-size:13px";
       body.append(img, note);

@@ -7,13 +7,17 @@
   const toast = (t) => solstice.ui.toast(`Lyrics: ${t}`);
   const CAP = 50; // tracks kept in the LRCLIB cache, oldest dropped first
 
-  // "[01:02.34]text", several stamps per line allowed; tags like [ar:...] are skipped.
+  // "[01:02.34]text" ("[01:02:34]" too), several stamps per line allowed. [offset:+500] means 500 ms earlier; other tags are skipped.
   function parseLrc(lrc) {
     const out = [];
+    const offset = +(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im.exec(lrc || "")?.[1] ?? 0);
     for (const line of String(lrc || "").split(/\r?\n/)) {
-      const stamps = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
-      const text = line.replace(/\[\d+:\d+(?:\.\d+)?\]/g, "").trim();
-      for (const m of stamps) out.push({ ms: Math.round((+m[1] * 60 + +m[2]) * 1000), text });
+      const stamps = [...line.matchAll(/\[(\d+):(\d+)(?:[.:](\d+))?\]/g)];
+      const text = line.replace(/\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>/g, "").trim(); // <..> are per-word stamps
+      for (const m of stamps) {
+        const ms = Math.round((+m[1] * 60 + +m[2] + +`0.${m[3] || 0}`) * 1000);
+        out.push({ ms: Math.max(0, ms - offset), text });
+      }
     }
     return out.sort((a, b) => a.ms - b.ms);
   }
@@ -27,13 +31,18 @@
     };
   };
 
+  // "Song (feat. X)", "Song - Remastered 2011" and "song" are the same title.
+  const words = (t) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
+  const title = (t) => words(String(t || "").replace(/\(.*?\)|\[.*?\]|\s-\s.*|\s(feat|ft)\.?\s.*/gi, "")) || words(String(t || ""));
+
   async function fetchLrclib(item) {
     const artist = item.artists?.[0]?.name || "";
     const dur = Math.round((item.duration?.milliseconds || 0) / 1000);
     const q = new URLSearchParams({ track_name: item.name, artist_name: artist, album_name: item.album?.name || "", duration: dur });
     const r = await fetch(`https://lrclib.net/api/get?${q}`);
     if (r.ok) return toResult(await r.json());
-    if (r.status !== 404) throw new Error(`LRCLIB answered ${r.status}`);
+    // 400: LRCLIB's exact lookup refuses an empty artist or a length outside 1-3600 s (untagged local files, long mixes).
+    if (r.status !== 404 && r.status !== 400) throw new Error(`LRCLIB answered ${r.status}`);
     // No exact match (album or duration differ): search by name and take the closest length, synced first.
     const s = await fetch(`https://lrclib.net/api/search?${new URLSearchParams({ track_name: item.name, artist_name: artist })}`);
     if (!s.ok) throw new Error(`LRCLIB answered ${s.status}`);
@@ -44,8 +53,11 @@
     }
     const withText = list.filter((x) => x.syncedLyrics || x.plainLyrics);
     const near = withText.filter((x) => !dur || Math.abs((x.duration || 0) - dur) <= 5);
-    const pool = near.length ? near : withText;
-    pool.sort((a, b) => !a.syncedLyrics - !b.syncedLyrics || Math.abs(a.duration - dur) - Math.abs(b.duration - dur));
+    // The search matches single words, so "Home" also finds "Welcome Home": prefer the same title, and insist on it
+    // (and on a known artist) when the length doesn't fit either.
+    const same = (x) => title(x.trackName) === title(item.name);
+    const pool = near.length ? near : withText.filter((x) => artist && same(x));
+    pool.sort((a, b) => same(b) - same(a) || !a.syncedLyrics - !b.syncedLyrics || Math.abs(a.duration - dur) - Math.abs(b.duration - dur));
     const res = toResult(pool[0]);
     // A different length means a different cut: its timing would be wrong, so keep only the words.
     return near.length ? res : { ...res, synced: null };
@@ -178,7 +190,7 @@
           // Scroll the list only (scrollIntoView would also scroll the dialog and the page behind it).
           const top = li.offsetTop - list.clientHeight / 2 + li.offsetHeight / 2;
           list.scrollTo({ top, behavior: reduce || !old ? "auto" : "smooth" }); // jump on open, glide line to line
-        }
+        } else list.scrollTo({ top: 0 }); // sought back before the first line, or the track repeats
       } catch (e) {
         console.error("[lyrics]", e);
       }

@@ -4,10 +4,25 @@ export type Kind = "theme" | "extension";
 export type PluginEntry = { name: string; kind: Kind; title: string; description: string };
 export type Filter = "all" | "on" | "off" | Kind;
 
-/** Text of a file's first comment line (`// text` or `/* text`), or "" when it doesn't start with one. */
+/**
+ * First line of the comment a file starts with, or "" when it doesn't start with one. A sentence that wraps
+ * onto the next comment lines is followed to its end.
+ */
 export function firstComment(src: string): string {
-  const m = /^\s*(?:\/\/+|\/\*+)[ \t]*(.*)/.exec(src.replace(/^﻿/, ""));
-  return m ? m[1].replace(/\*\/.*$/, "").trim() : "";
+  const m = /^\s*(?:\/\*([\s\S]*?)(?:\*\/|$)|((?:[ \t]*\/\/.*(?:\r?\n|$))+))/.exec(src);
+  if (!m) return "";
+  const lines = (m[1] ?? m[2]).split("\n").map((l) => l.replace(m[2] ? /^\s*\/+/ : /^\s*\*+/, "").trim());
+  const start = lines.findIndex(Boolean);
+  if (start < 0) return "";
+  let text = lines[start];
+  if (/(?<!\.)[.!?]$/.test(text)) return text;
+  for (const line of lines.slice(start + 1)) {
+    if (!line) break;
+    const end = /^.*?(?<!\.)[.!?](?=\s|$)/.exec(line);
+    text += ` ${end ? end[0] : line}`;
+    if (end) return text;
+  }
+  return lines[start]; // no sentence end: the next lines are separate notes
 }
 
 /** Title and description from the file's first comment ("Name: what it does"), else from the file name. */

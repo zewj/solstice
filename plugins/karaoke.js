@@ -15,15 +15,17 @@
       const p = fetch(`https://lrclib.net/api/search?${q}`)
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`LRCLIB answered ${r.status}`))))
         .then((list) => {
-          const hit = (Array.isArray(list) ? list : [])
-            .filter((x) => x.syncedLyrics)
+          const all = Array.isArray(list) ? list : [];
+          // More than 5 s off is a different cut: its timing would be wrong.
+          const hit = all
+            .filter((x) => x.syncedLyrics && (!dur || Math.abs(x.duration - dur) <= 5))
             .sort((a, b) => Math.abs(a.duration - dur) - Math.abs(b.duration - dur))[0];
           const synced = [];
           for (const line of String(hit?.syncedLyrics || "").split(/\r?\n/)) {
             const text = line.replace(/\[\d+:\d+(?:\.\d+)?\]/g, "").trim();
             for (const m of line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)) synced.push({ ms: (+m[1] * 60 + +m[2]) * 1000, text });
           }
-          return { synced: synced.length ? synced.sort((a, b) => a.ms - b.ms) : null, plain: hit?.plainLyrics ?? null };
+          return { synced: synced.length ? synced.sort((a, b) => a.ms - b.ms) : null, plain: (hit ?? all.find((x) => x.plainLyrics))?.plainLyrics ?? null };
         });
       p.catch(() => memo.delete(item.uri)); // a network error may be retried next time
       memo.set(item.uri, p);

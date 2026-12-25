@@ -233,8 +233,15 @@
   const parse = (text) => [...new Set(text.split(/[\s,]+/).map((s) => s.replace(/^#+/, "").toLowerCase()).filter(Boolean))];
   console.assert(parse("#Gym, study  #gym") + "" === "gym,study");
 
+  // No prototype, so #constructor and #__proto__ are ordinary tags. A damaged entry must not break every command.
+  const loadTags = () => {
+    const tags = Object.create(null);
+    for (const [t, v] of Object.entries(store.get("tags", {}) ?? {})) if (v && typeof v === "object" && !Array.isArray(v)) tags[t] = v;
+    return tags;
+  };
+
   const pickTag = async (title, ok) => {
-    const tags = store.get("tags", {});
+    const tags = loadTags();
     const names = Object.keys(tags).sort();
     if (!names.length) return solstice.ui.toast(`${NAME}: no tags yet`), null;
     const v = await form(title, [{ key: "tag", label: "Tag", options: names.map((n) => [n, `#${n} (${Object.keys(tags[n]).length})`]) }], ok);
@@ -253,7 +260,7 @@
     run: safe(async () => {
       const item = solstice.player.state()?.item;
       if (!item?.uri) return solstice.ui.toast(`${NAME}: nothing is playing`);
-      const tags = store.get("tags", {});
+      const tags = loadTags();
       const current = Object.keys(tags).filter((t) => tags[t][item.uri]);
       const text = label({ name: item.name ?? item.uri, artists: (item.artists || []).map((a) => a?.name).filter(Boolean) });
       const v = await form(`Tags for ${text}`, [{ key: "tags", label: "Tags, separated by spaces (e.g. #gym #study)", value: current.map((t) => `#${t}`).join(" ") }], "Save");

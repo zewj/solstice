@@ -22,6 +22,7 @@
   }
 
   function decorate() {
+    if (!observer) return; // turned off while a pass was still pending
     const path = solstice.platform.getHistory().location.pathname;
     if (path !== lastPath) (lastPath = path), selected.clear();
     if (!PAGE.test(path)) return renderBar();
@@ -90,7 +91,13 @@
           onClick: (close) => {
             close();
             act("add to playlist", async () => {
-              for (let i = 0; i < uris.length; i += 100) await solstice.playlists.add(select.value, uris.slice(i, i + 100), { after: "end" });
+              for (let i = 0; i < uris.length; i += 100) {
+                try {
+                  await solstice.playlists.add(select.value, uris.slice(i, i + 100), { after: "end" });
+                } catch (e) {
+                  throw i ? new Error(`only the first ${i} of ${uris.length} were added (${e?.message ?? e})`) : e;
+                }
+              }
               toast(`added ${uris.length} to ${select.selectedOptions[0].textContent}`);
             });
           },

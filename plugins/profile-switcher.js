@@ -6,7 +6,7 @@
 
   const SELF = "profile-switcher.js";
   const store = solstice.storage("profiles");
-  const profiles = () => store.get("all", {});
+  const profiles = () => Object.assign(Object.create(null), store.get("all", {})); // no prototype: any name is safe
   const currentOff = () => {
     try {
       return JSON.parse(localStorage.getItem("solstice.disabled") || "[]");
@@ -84,11 +84,14 @@
     id: "profiles.delete",
     title: "Profile switcher: delete profile",
     run: () =>
-      pick("Delete profile", Object.keys(profiles()), (name) => {
-        const all = profiles();
-        delete all[name];
-        store.set("all", all);
-        solstice.ui.toast(`Deleted profile "${name}"`);
+      pick("Delete profile", Object.keys(profiles()), async (name) => {
+        if (!(await solstice.ui.confirm("Delete profile?", `The profile "${name}" will be deleted. This can't be undone.`, "Delete"))) return;
+        guard(() => {
+          const all = profiles();
+          delete all[name];
+          store.set("all", all);
+          solstice.ui.toast(`Deleted profile "${name}"`);
+        })();
       }),
   });
 })();

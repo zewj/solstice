@@ -247,7 +247,9 @@
     const lists = await listPlaylists();
     const uri = lists.find((p) => p.owned && p.name === "Archive")?.uri ?? (await createPlaylist("Archive"));
     const uris = tracks.map((t) => t.uri);
-    await addTracks(uri, uris);
+    // Skip songs already there: a run that failed halfway, or a song liked again, must not be added twice.
+    const had = new Set((await readTracks(uri)).map((t) => t.uri));
+    await addTracks(uri, uris.filter((u) => !had.has(u)));
     // Only unlike once Archive really holds every one of them.
     const inArchive = new Set((await readTracks(uri)).map((t) => t.uri));
     const missing = uris.filter((u) => !inArchive.has(u));
@@ -265,7 +267,9 @@
       if (!v) return;
       const months = Math.max(1, Math.round(Number(v.months)) || 6);
       const cutoff = new Date();
+      const day = cutoff.getDate();
       cutoff.setMonth(cutoff.getMonth() - months);
+      if (cutoff.getDate() !== day) cutoff.setDate(0); // Aug 31 - 6 months is the end of February, not March 3
       const { last, oldest } = localPlays();
       const liked = await readTracks(LIKED);
       // Unknown "liked on" dates are left out: better to miss a song than to archive one liked yesterday.

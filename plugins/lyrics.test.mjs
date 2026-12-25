@@ -52,7 +52,7 @@ assert.equal((await get(item)).synced[0].text, "mine", "own timing wins");
 reply = (url) =>
   url.includes("/api/get")
     ? { ok: false, status: 404 }
-    : { ok: true, status: 200, json: async () => [{ duration: 260, syncedLyrics: "[00:01.00]far", plainLyrics: "far" }] };
+    : { ok: true, status: 200, json: async () => [{ trackName: "A (Live)", duration: 260, syncedLyrics: "[00:01.00]far", plainLyrics: "far" }] };
 const far = await get({ ...item, uri: "spotify:track:far" });
 assert.equal(far.synced, null, "off-length result gives no timing");
 assert.equal(far.plain, "far");
@@ -60,8 +60,25 @@ assert.equal(JSON.parse(mem.get("lyrics.cache"))["spotify:track:far"].synced, nu
 reply = (url) =>
   url.includes("/api/get")
     ? { ok: false, status: 404 }
-    : { ok: true, status: 200, json: async () => [{ duration: 203, syncedLyrics: "[00:01.00]near", plainLyrics: "near" }] };
+    : { ok: true, status: 200, json: async () => [{ trackName: "A", duration: 203, syncedLyrics: "[00:01.00]near", plainLyrics: "near" }] };
 assert.equal((await get({ ...item, uri: "spotify:track:near" })).synced[0].text, "near", "within 5 s keeps timing");
+
+// The search matches words, not titles: another song's lyrics lose to the right title and never stand in for a missing one.
+const search = (...hits) => (reply = (url) => (url.includes("/api/get") ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => hits }));
+const home = { ...item, name: "Home - Remastered 2011" };
+search({ trackName: "Welcome Home", duration: 200, syncedLyrics: "[00:01.00]wrong" }, { trackName: "Home", duration: 202, plainLyrics: "right" });
+assert.equal((await get({ ...home, uri: "spotify:track:h1" })).plain, "right", "same title first");
+search({ trackName: "Welcome Home", duration: 260, plainLyrics: "wrong" });
+assert.equal((await get({ ...home, uri: "spotify:track:h2" })).plain, null, "other title and other length: no lyrics");
+
+// LRCLIB refuses an exact lookup without an artist (400): the search still runs.
+reply = (url) =>
+  url.includes("/api/get") ? { ok: false, status: 400 } : { ok: true, status: 200, json: async () => [{ trackName: "A", duration: 200, syncedLyrics: "[00:01.00]local" }] };
+assert.equal((await get({ ...item, uri: "spotify:local:::A:200", artists: [] })).synced[0].text, "local");
+
+const lrc = (t) => JSON.parse(JSON.stringify(parseLrc(t)));
+assert.deepEqual(lrc("[offset:+500]\n[00:00.20]a\n[00:02:50]b"), [{ ms: 0, text: "a" }, { ms: 2000, text: "b" }], "offset is earlier; colon fraction");
+assert.deepEqual(lrc("[offset:-250]\r\n[00:01]<00:01.00>one <00:01.50>two"), [{ ms: 1250, text: "one two" }], "word stamps are not text");
 
 const { kana, hangul, lines } = window.solsticeRomanize;
 const ja = { こんにちは: "konnichiha", きょう: "kyou", がっこう: "gakkou", ちょっと: "chotto", コーヒー: "koohii", ティー: "tii", しんや: "shin'ya", ジェット: "jetto",

@@ -2,7 +2,7 @@
 // opened from a button in Spotify's top bar, the palette or the settings dialog.
 import { entry, type Filter, type PluginEntry, visible } from "./plugin-meta";
 import { DISABLED_KEY, disabled } from "./settings";
-import { dialog } from "./ui";
+import { dialog, toast } from "./ui";
 
 const sources = new Map<string, Promise<string>>(); // file text, fetched once per session for its first comment
 
@@ -10,8 +10,12 @@ function source(name: string): Promise<string> {
   let p = sources.get(name);
   if (!p) {
     p = fetch(`/solstice-ext/${name}`)
-      .then((r) => (r.ok ? r.text() : ""))
-      .catch(() => "");
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .catch((e) => {
+        console.warn("[solstice] no description for", name, e);
+        sources.delete(name); // try again the next time the view opens
+        return "";
+      });
     sources.set(name, p);
   }
   return p;
@@ -68,9 +72,16 @@ export function openPlugins(): ReturnType<typeof dialog> | undefined {
     box.onchange = () => {
       const now = disabled();
       box.checked ? now.delete(e.name) : now.add(e.name);
-      localStorage.setItem(DISABLED_KEY, JSON.stringify([...now]));
+      try {
+        localStorage.setItem(DISABLED_KEY, JSON.stringify([...now]));
+      } catch (err) {
+        console.error("[solstice] saving switches", err); // storage full
+        box.checked = !box.checked;
+        toast("Couldn't save the change: Spotify's local storage is full or blocked.");
+        return;
+      }
       hint.textContent = "Reload Spotify to apply your changes.";
-      render();
+      render(e.name); // keep this row: hiding it under a Loaded filter would drop focus and the way to undo
     };
     const text = document.createElement("span");
     text.style.cssText = "display:grid;gap:2px;min-width:0";
@@ -88,20 +99,21 @@ export function openPlugins(): ReturnType<typeof dialog> | undefined {
     rows.set(e.name, { li, title, desc });
   }
 
-  function render() {
+  function render(keep?: string) {
     const off = disabled();
     let shown = 0;
     for (const e of entries) {
-      const ok = visible(e, search.value, filter.value as Filter, off);
+      const ok = e.name === keep || visible(e, search.value, filter.value as Filter, off);
       rows.get(e.name)!.li.hidden = !ok;
       if (ok) shown++;
     }
     const loaded = files.filter((n) => !off.has(n)).length;
-    count.textContent = `${files.length} installed, ${loaded} loaded${shown === files.length ? "" : `, ${shown} shown`}`;
+    const text = `${files.length} installed, ${loaded} loaded${shown === files.length ? "" : `, ${shown} shown`}`;
+    if (count.textContent !== text) count.textContent = text; // a live region: rewriting it can announce it again
     empty.hidden = shown > 0;
   }
-  search.oninput = render;
-  filter.onchange = render;
+  search.oninput = () => render();
+  filter.onchange = () => render();
   render();
 
   // Descriptions arrive after open; the list is usable meanwhile.
@@ -111,7 +123,7 @@ export function openPlugins(): ReturnType<typeof dialog> | undefined {
       const row = rows.get(e.name)!;
       row.title.textContent = full.title;
       row.desc.textContent = full.description;
-      render();
+      if (search.value) render(); // only a search looks at descriptions
     }),
   );
 

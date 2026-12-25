@@ -17,8 +17,6 @@ const ctx = {
   Promise,
   Date,
   getComputedStyle: () => ({ fontFamily: "Test Sans" }),
-  setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
-  clearInterval: (id) => { clearInterval(id); timers.delete(id); },
   document: { documentElement: el(), body: el() },
   solstice: {
     ready: Promise.resolve(),
@@ -48,7 +46,11 @@ assert.match(toasts.pop(), /run the command again/);
 let listeners = {};
 let asked;
 const doc = { title: "", documentElement: el(), head: el(), body: el(), createElement: el };
-const win = { document: doc, closed: false, focus() {}, matchMedia: () => ({ matches: true }), addEventListener: (t, f) => (listeners[t] = f) };
+const win = {
+  // Only the floating window has timers here: the page's own are throttled while Spotify is minimized.
+  setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
+  clearInterval: (id) => { clearInterval(id); timers.delete(id); },
+  document: doc, closed: false, focus() {}, matchMedia: () => ({ matches: true }), addEventListener: (t, f) => (listeners[t] = f) };
 request = (o) => ((asked = o), Promise.resolve(win));
 state = null;
 await run();

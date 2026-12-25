@@ -232,9 +232,15 @@
 
   const TAGS = "remaster(?:ed)?|live|version|mono|stereo|edit|deluxe|bonus";
   const BRACKETS = new RegExp(`\\s*[([][^)\\]]*\\b(?:${TAGS})\\b[^)\\]]*[)\\]]`, "gi");
-  const DASH = new RegExp(`\\s+-\\s+.*\\b(?:${TAGS})\\b.*$`, "i");
-  const songKey = (t) =>
-    `${t.name.replace(BRACKETS, "").replace(DASH, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()}|${(t.artists[0] ?? "").toLowerCase()}`;
+  // Only trailing " - " parts that carry a tag: "Sonata - I. Adagio - Live" must keep its movement.
+  const PART = "(?:(?!\\s-\\s).)*";
+  const DASH = new RegExp(`(?:\\s+-\\s+${PART}\\b(?:${TAGS})\\b${PART})+$`, "i");
+  const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  /** null when title or artist is missing (episodes, untagged local files): those only match by uri. */
+  const songKey = (t) => {
+    const title = plain(t.name.replace(BRACKETS, "").replace(DASH, "")) || plain(t.name) || t.name.trim();
+    return title && t.artists[0] ? `${title}|${t.artists[0].toLowerCase()}` : null;
+  };
   console.assert(songKey({ name: "Hey Jude - Remastered 2015", artists: ["The Beatles"] }) === "hey jude|the beatles");
   console.assert(songKey({ name: "Hey Jude (Live at Wembley)", artists: ["The Beatles"] }) === "hey jude|the beatles");
   console.assert(songKey({ name: "Heroes (feat. X)", artists: ["A"] }) === "heroes feat x|a");
@@ -245,14 +251,32 @@
     const byKey = new Map();
     const dupes = [];
     tracks.forEach((t, i) => {
-      const first = byUri.get(t.uri) ?? byKey.get(songKey(t));
+      const key = songKey(t);
+      const first = byUri.get(t.uri) ?? byKey.get(key);
       if (first != null) dupes.push({ i, first, same: tracks[first].uri === t.uri });
-      else {
-        byUri.set(t.uri, i);
-        byKey.set(songKey(t), i);
-      }
+      if (!byUri.has(t.uri)) byUri.set(t.uri, i);
+      if (key && !byKey.has(key)) byKey.set(key, i);
     });
     return dupes;
+  }
+
+  /** Removes the picked dupes, unless the list changed since it was read: the copy meant to stay may be gone. */
+  async function removeDupes(uri, tracks, picked) {
+    const id = (t) => (uri === LIKED ? t.uri : t.uid);
+    const now = new Set((await readTracks(uri)).map(id));
+    if (picked.some((d) => !now.has(id(tracks[d.i])) || !now.has(id(tracks[d.first]))))
+      return solstice.ui.toast(`${NAME}: the list changed, nothing removed. Search again`);
+    const rows = picked.map((d) => tracks[d.i]);
+    for (let i = 0; i < rows.length; i += PAGE) {
+      const chunk = rows.slice(i, i + PAGE);
+      try {
+        if (uri === LIKED) await solstice.library.remove({ uris: chunk.map((t) => t.uri) });
+        else await removeRows(uri, chunk);
+      } catch (e) {
+        throw i ? oops(`remove them all (removed ${i} of ${rows.length})`, e) : e?.what ? e : oops("remove the duplicates", e);
+      }
+    }
+    solstice.ui.toast(`${NAME}: removed ${rows.length} duplicate${rows.length > 1 ? "s" : ""}`);
   }
 
   solstice.commands.register({
@@ -270,7 +294,7 @@
       const dupes = findDupes(tracks).filter((d) => v.uri !== LIKED || !d.same);
       if (!dupes.length) return solstice.ui.toast(`${NAME}: no duplicates found`);
       const box = checkBody(
-        `${dupes.length} later copies. Ticked ones are removed; the first copy stays. Other versions start unticked.`,
+        `${dupes.length} later ${dupes.length > 1 ? "copies" : "copy"}. Ticked ones are removed; the first copy stays. Other versions start unticked.`,
         dupes.map((d) => ({
           text: `#${d.i + 1} ${label(tracks[d.i])}  (${d.same ? "same track as" : "same song as"} #${d.first + 1}${d.same ? "" : ` ${tracks[d.first].name}`})`,
           checked: d.same,
@@ -280,21 +304,15 @@
         title: "Duplicates",
         body: box.el,
         buttons: [
-          { label: "Cancel" },
           {
             label: "Remove ticked",
-            primary: true,
             onClick: (close) => {
+              const picked = box.checked().map((n) => dupes[n]);
               close();
-              safe(async () => {
-                const rows = box.checked().map((n) => tracks[dupes[n].i]);
-                if (!rows.length) return;
-                if (v.uri === LIKED) await solstice.library.remove({ uris: rows.map((t) => t.uri) });
-                else await removeRows(v.uri, rows);
-                solstice.ui.toast(`${NAME}: removed ${rows.length} duplicates`);
-              })();
+              if (picked.length) safe(() => removeDupes(v.uri, tracks, picked))();
             },
           },
+          { label: "Cancel", primary: true }, // focused on open, so a stray Enter removes nothing
         ],
       });
     }),

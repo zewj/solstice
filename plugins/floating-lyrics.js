@@ -105,10 +105,11 @@
     }
 
     const off = solstice.player.onChange(() => tick());
-    const timer = setInterval(tick, 250);
+    // The floating window's own timer: Spotify's page is throttled (to once a minute at worst) while it is minimized.
+    const timer = win.setInterval(tick, 250);
     tick();
     win.addEventListener("pagehide", () => {
-      clearInterval(timer);
+      win.clearInterval(timer);
       off();
       gen++;
       if (pip === win) pip = null;
