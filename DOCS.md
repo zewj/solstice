@@ -246,6 +246,8 @@ After a Spotify update breaks something, copy `tools/probe.js` into the extensio
 
 ## Build
 
+Needs [Node.js](https://nodejs.org), [Rust](https://rustup.rs) and the Visual Studio Build Tools with "Desktop development with C++". After building, run `target\release\solstice.exe install`.
+
 ```
 npm install
 npm run build                                  # loader/ -> dist/solstice.js and dist/solstice-editor.js
@@ -256,3 +258,5 @@ node loader/hook.test.mjs <xpui-snapshot.js from xpui.spa> dist/solstice.js
 npm test                                       # loader and plugin tests; no Spotify needed
 python tools/catalogue.py                      # after changing a plugin's first comment: updates the table above
 ```
+
+Releases: push a tag like `v0.8.1`. GitHub builds it, tests `install.ps1` on a clean Windows (`tools/test-install.ps1`) and publishes only if that passes. See `.github/workflows/release.yml`.
