@@ -232,6 +232,7 @@ await withEdge(base, server, shots, async (t) => {
   const mark = `getComputedStyle(document.body).getPropertyValue("--mark")`;
   const themeSwitch = (t) => `.solp-theme input[aria-label=${t}]`;
   is("off theme isn't applied", await run(mark), "dusk");
+  await until(`document.querySelector(${JSON.stringify(themeSwitch("Dusk"))})?.getClientRects().length`);
   await click(themeSwitch("Dusk"));
   await click(themeSwitch("Dim"));
   await until(`${mark}==="dim"`);
