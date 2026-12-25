@@ -69,6 +69,7 @@ const ctx = {
   },
 };
 ctx.self = ctx.window = ctx;
+ctx.addEventListener = () => {};
 vm.runInNewContext(code, ctx);
 await advance(300);
 await ctx.solstice.ready;

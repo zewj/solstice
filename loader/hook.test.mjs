@@ -50,6 +50,7 @@ const ctx = {
   },
 };
 ctx.self = ctx.window = ctx.globalThis = ctx;
+ctx.addEventListener = () => {};
 vm.createContext(ctx);
 vm.runInContext(runtime, ctx);
 vm.runInContext(readFileSync(loaderFile, "utf8"), ctx);

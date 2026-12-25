@@ -19,9 +19,8 @@ Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`.
 | | |
 |---|---|
 | **Alt+Shift+K** | command palette: type to find any Solstice or plugin action, Enter runs it |
-| **Alt+Shift+O** (or click the startup banner) | Solstice settings: version, status, how many plugins are loaded, hotkeys |
-| Puzzle button in the top bar, next to Home (or palette "Solstice: plugins") | Plugins: every installed theme and extension with its description, search, and an on/off switch for each |
-| **Alt+Shift+F5** | reload Spotify's window: applies on/off changes made in Plugins |
+| **Alt+Shift+O**, or the puzzle button next to Home | the Solstice page, between Spotify's top bar and the playback bar. **Plugins**: search, an on/off switch each, and for the selected one its description, actions and settings. **Themes**: switched live. **Shortcuts & about**: hotkeys, version, status |
+| **Alt+Shift+F5** | reload Spotify's window: applies plugins switched on or off (themes don't need it) |
 
 `solstice apply` / `restore` patch or unpatch once. After `install`, the background watcher re-applies within 10 seconds of a `restore`, so use `uninstall` to really undo.
 
@@ -165,16 +164,45 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 
 | | |
 |---|---|
-| `solstice.commands.register({ id, title, run, keywords? })` | add an action to the command palette; registering an `id` again replaces it. Also `commands.list()` and `commands.run(id)` |
+| `solstice.commands.register({ id, title, run, keywords? })` | add an action to the command palette and to the plugin's page; registering an `id` again replaces it. Also `commands.unregister(id)`, `commands.list()` and `commands.run(id)` |
 | `solstice.storage(name)` | `get(key, fallback)`, `set(key, value)`, `remove(key)`: JSON values in Spotify's localStorage as `solstice.<name>.<key>`. `set` throws when the storage is full |
 | `solstice.ui.toast(text, ms = 3500)` | short message at the bottom of the window |
 | `solstice.ui.dialog({ title, body, buttons?, width? })` | modal dialog; `body` is a node or plain text, each button is `{ label, primary?, onClick?(close) }`. Returns `{ el, close }` |
 | `solstice.ui.button(label, primary, onClick)` | a styled `<button>` |
 | `solstice.ui.confirm(title, text, confirmLabel)` | promise: `true` if confirmed, `false` if cancelled or closed |
 | `solstice.ui.palette()` | open the command palette |
-| `solstice.settings()` | open the settings dialog; returns `{ el, close }` |
-| `solstice.plugins()` | open the Plugins view; does nothing while another Solstice dialog is open |
+| `solstice.settings()` | open the Solstice page at "Shortcuts & about"; returns `{ el, close }` (`el` fires `close`) |
+| `solstice.settings.register({ … })` | add settings to the plugin's page, see below; returns `{ refresh }` |
+| `solstice.plugins()` | open the Solstice page at the plugins; does nothing while a Solstice dialog is open |
 | `solstice.version` | Solstice's version |
+
+### Settings on the plugin's page
+
+```js
+solstice.settings?.register?.({
+  fields: [
+    { type: "toggle", label: "Fade in", get: () => store.get("fade", true), set: (on) => store.set("fade", on) },
+    { type: "number", label: "Snooze", min: 1, max: 60, unit: "minutes", get: () => store.get("snooze", 9), set: (n) => store.set("snooze", n) },
+    { type: "button", label: "Connection", button: "Send test", run: async () => { await send(); return "Sent."; } },
+  ],
+  hideCommands: ["my-plugin.toggle-fade"],
+});
+```
+
+| | |
+|---|---|
+| `fields` | every field has `type`, `label`, `help?`, `get()` and `set(value)`; both may be async. When `set` throws or rejects, its message is shown at the field, which goes back to `get()`. Text and numbers save on Enter or on leaving the field, the others at once |
+| `toggle`, `time` (`"HH:MM"`), `textarea`, `secret` (masked) | the last two take `placeholder?` |
+| `text` | `placeholder?`, `suggestions?`: a list, or a function returning one |
+| `select` | `options`: strings or `{ value, label }`, or a function returning them (may be async) |
+| `number`, `range` | `min?`, `max?`, `step?`, `unit?`. Values outside the limits are never passed to `set` |
+| `button` | `button` is its text, `run()` may return a text to show beside it. No `get` or `set` |
+| `render(container)` | for what fields can't express; can be combined with `fields`. May return a cleanup function, called when the user leaves the plugin's page |
+| `title?` | heading of the section; registering the same title again replaces it |
+| `hideCommands?` | ids of commands that only flip one of these settings: no button on the page, still in the palette |
+| `file?` | the plugin's file name. Only needed when `register` isn't called from the plugin's own file |
+
+All fields are read again after one of the plugin's actions runs, or when it calls `refresh()`.
 
 ### Spotify's services (raw)
 
@@ -191,7 +219,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 
 ## How it works
 
-`solstice.exe` rewrites `%APPDATA%\Spotify\Apps\xpui.spa` (a zip of Spotify's UI), adding one script tag to `index.html` plus `solstice.js` and your files. The loader then injects each file you haven't switched off in the Plugins view (stored in Spotify's localStorage as `solstice.disabled`). The original is kept as `xpui.spa.solstice-bak`.
+`solstice.exe` rewrites `%APPDATA%\Spotify\Apps\xpui.spa` (a zip of Spotify's UI), adding one script tag to `index.html` plus `solstice.js` and your files. The loader then injects each file you haven't switched off on the Solstice page (stored in Spotify's localStorage as `solstice.disabled`). The original is kept as `xpui.spa.solstice-bak`.
 
 Inside Spotify, the loader gets rspack's `require` by pushing a fake chunk onto `rspackChunk`, finds the platform object in the React tree, and resolves services from `platform.getRegistry()` with the `Symbol("PlayerAPI")`-style tokens it finds by searching module source. Nothing depends on minified names or module ids.
 

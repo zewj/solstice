@@ -37,9 +37,9 @@ const b = entry("b.css", "/* Neon: bright theme */");
 assert.ok(visible(a, "", "all", off) && visible(b, "", "all", off));
 assert.ok(visible(a, "", "on", off) && !visible(b, "", "on", off));
 assert.ok(!visible(a, "", "off", off) && visible(b, "", "off", off));
-assert.ok(visible(b, "", "theme", off) && !visible(a, "", "theme", off));
 assert.ok(visible(a, "  SYNCED ", "all", off) && !visible(b, "synced", "all", off));
 assert.ok(visible(b, "b.css", "all", off), "file name is searchable");
+assert.ok(visible(a, "offset lyrics", "all", off, ["Lyrics: set offset"]) && !visible(a, "offset", "all", off), "action names are searchable, words in any order");
 
 // Every shipped file shows a real title and a whole sentence, not one cut at a line break.
 for (const dir of ["plugins", "examples"]) {

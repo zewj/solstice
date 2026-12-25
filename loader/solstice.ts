@@ -5,9 +5,10 @@
 // a tiny module like `let r=(0,i(62359).u)("PlayerAPI")`. We find those modules by their source text,
 // so nothing depends on minified names or module ids.
 
-import { mountNavButton, openPlugins } from "./plugins";
-import { loadUserFiles, openSettings } from "./settings";
-import { button, commands, confirmDialog, dialog, injectStyles, openPalette, storage, toast } from "./ui";
+import { openPage, type Page, setHost, togglePage } from "./page";
+import { mountNavButton } from "./plugins";
+import { loadUserFiles, registerSettings } from "./settings";
+import { button, changed, commands, confirmDialog, dialog, injectStyles, openPalette, storage, toast } from "./ui";
 
 type Require = ((id: string | number) => any) & { m: Record<string, Function> };
 
@@ -18,7 +19,7 @@ declare global {
   }
 }
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
@@ -115,14 +116,15 @@ const api = {
   storage,
   ui: { toast, dialog, button, confirm: confirmDialog, palette: openPalette },
 
-  /** Open the Solstice settings dialog (also Alt+Shift+O, or click the startup banner). */
-  settings() {
-    return openSettings(VERSION, () => status);
-  },
+  /**
+   * settings() opens the Solstice page at "Shortcuts & about". settings.register({ fields | render, ... }) adds settings to
+   * the calling plugin's page: see Section in settings.ts and the README.
+   */
+  settings: Object.assign((): Page => openPage("about"), { register: registerSettings }),
 
-  /** Open the Plugins view: every installed file with its description and an on/off switch (also the top-bar button). */
-  plugins() {
-    return openPlugins();
+  /** Open the Solstice page at the plugins. Does nothing while a Solstice dialog is open: the page would be stuck behind it. */
+  plugins(): Page | undefined {
+    if (!document.querySelector("dialog.sol[open]")) return openPage("plugins");
   },
 
   /** The platform object itself (getRegistry, getSettingsAPI, getEqualizerAPI, getHistory, ...). */
@@ -215,15 +217,15 @@ function banner(text: string) {
   const el = document.createElement("button");
   el.type = "button";
   el.id = "solstice-banner";
-  el.title = "Open Solstice settings";
+  el.title = "Open Solstice";
   el.textContent = text;
   el.style.cssText =
     "position:fixed;bottom:96px;right:16px;z-index:99999;padding:8px 14px;border:0;border-radius:8px;" +
     "background:var(--essential-bright-accent,#1ed760);color:#000;font-family:inherit;font-size:13px;font-weight:700;" +
     "box-shadow:0 4px 12px #0006;cursor:pointer";
   el.onclick = () => {
-    // The dialog returns focus to the banner, so it goes only after the dialog closes and focus has moved on.
-    api.settings().el.addEventListener("close", () => dismiss(el));
+    el.remove();
+    api.settings();
   };
   document.body.appendChild(el);
   return el;
@@ -270,10 +272,12 @@ try {
       },
     ]);
   });
+  setHost({ version: VERSION, status: () => status, platform: () => platform });
   injectStyles();
   const el = banner(`Solstice ${VERSION}`);
   const fail = (why: string) => {
     status = `couldn't start (${why})`;
+    changed();
     el.textContent = "Solstice couldn't start. Click for details";
   };
   // Check the other core services too, so a broken lookup shows on the banner, not later in an extension.
@@ -288,6 +292,7 @@ try {
         });
         if (missing.length) return fail(`missing ${missing.join(", ")}`);
         status = "running";
+        changed();
         el.textContent += " is running";
         setTimeout(() => dismiss(el), 4000);
       },
@@ -297,8 +302,9 @@ try {
   console.error("[solstice]", e);
 }
 
-commands.register({ id: "solstice.settings", title: "Solstice: settings", run: () => api.settings() });
-commands.register({ id: "solstice.plugins", title: "Solstice: plugins", run: () => api.plugins() });
+commands.register({ id: "solstice.settings", title: "Solstice: shortcuts & about", keywords: "settings version hotkeys", run: () => api.settings() });
+commands.register({ id: "solstice.plugins", title: "Solstice: plugins", keywords: "settings actions", run: () => api.plugins() });
+commands.register({ id: "solstice.themes", title: "Solstice: themes", run: () => openPage("themes") });
 commands.register({ id: "solstice.reload", title: "Solstice: reload Spotify", run: () => location.reload() });
 // Hotkeys avoid Spotify's own Alt+Shift set (B like, S liked songs, R sidebar, U friends...); free: A E F G I K O T V W X Z, F5.
 // Separate guards: a bad user file or hotkey setup must not take down the API above.
@@ -318,7 +324,7 @@ try {
     const open = document.querySelector("dialog.sol[open]"); // a second press must not stack dialogs
     if (e.code === "KeyO" && !open) {
       e.preventDefault();
-      api.settings();
+      togglePage();
     } else if (e.code === "KeyK" && !open) {
       e.preventDefault();
       openPalette();

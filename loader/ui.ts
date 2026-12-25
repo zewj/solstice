@@ -8,7 +8,7 @@ export function injectStyles(): void {
   style.textContent = `
 .sol-btn:hover{filter:brightness(1.12)}
 .sol-btn:active{filter:brightness(.9)}
-.sol-btn:focus-visible,#solstice-banner:focus-visible,dialog.sol :focus-visible{outline:2px solid var(--text-base,#fff);outline-offset:2px}
+.sol-btn:focus-visible,#solstice-banner:focus-visible,dialog.sol :focus-visible,.solp :focus-visible{outline:2px solid var(--text-base,#fff);outline-offset:2px}
 dialog.sol::backdrop{background:#000b}
 @media (prefers-reduced-motion:reduce){dialog.sol{animation:none}}`;
   document.head.appendChild(style);
@@ -17,11 +17,31 @@ dialog.sol::backdrop{background:#000b}
 export type Command = { id: string; title: string; run: () => unknown; keywords?: string };
 
 const registry = new Map<string, Command>();
+const owners = new Map<string, string | undefined>(); // command id -> the user file that registered it
+
+const listeners = new Set<() => void>();
+/** Called after commands, settings sections, switches or plugin problems change. Returns an unsubscribe function. */
+export function onChanged(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+export const changed = () => listeners.forEach((fn) => fn());
+
+/** The user file whose code is calling, from the stack. Holds after an await too: the resumed function is on the stack. */
+export function callerFile(): string | undefined {
+  return /\/solstice-ext\/([\w.-]+)/.exec(new Error().stack ?? "")?.[1];
+}
 
 export const commands = {
-  /** Add an action to the command palette (Alt+Shift+K). Re-registering an id replaces it. */
+  /** Add an action to the command palette (Alt+Shift+K) and the plugin's page. Re-registering an id replaces it. */
   register(cmd: Command): void {
     registry.set(cmd.id, cmd);
+    owners.set(cmd.id, callerFile() ?? owners.get(cmd.id));
+    changed();
+  },
+  unregister(id: string): void {
+    owners.delete(id);
+    if (registry.delete(id)) changed();
   },
   list(): Command[] {
     return [...registry.values()].sort((a, b) => a.title.localeCompare(b.title));
@@ -32,6 +52,17 @@ export const commands = {
     return cmd.run();
   },
 };
+
+export const commandsOf = (file: string): Command[] => commands.list().filter((c) => owners.get(c.id) === file);
+
+/** Run an action for the user: a failure becomes a toast. */
+export async function runCommand(cmd: Command): Promise<void> {
+  try {
+    await cmd.run();
+  } catch (e: any) {
+    toast(`${cmd.title} failed: ${e?.message ?? e}`);
+  }
+}
 
 /** JSON values in localStorage under "solstice.<ns>.<key>". */
 export function storage(ns: string) {
@@ -189,11 +220,7 @@ export function openPalette(): void {
     const cmd = shown[i];
     if (!cmd) return;
     close();
-    try {
-      Promise.resolve(cmd.run()).catch((e) => toast(`${cmd.title} failed: ${e?.message ?? e}`));
-    } catch (e: any) {
-      toast(`${cmd.title} failed: ${e?.message ?? e}`);
-    }
+    runCommand(cmd);
   };
   input.oninput = () => {
     active = 0;

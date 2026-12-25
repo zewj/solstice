@@ -2,7 +2,7 @@
 
 export type Kind = "theme" | "extension";
 export type PluginEntry = { name: string; kind: Kind; title: string; description: string };
-export type Filter = "all" | "on" | "off" | Kind;
+export type Filter = "all" | "on" | "off";
 
 /**
  * First line of the comment a file starts with, or "" when it doesn't start with one. A sentence that wraps
@@ -36,10 +36,10 @@ export function entry(name: string, src = ""): PluginEntry {
   return { name, kind, title, description };
 }
 
-export function visible(e: PluginEntry, query: string, filter: Filter, off: Set<string>): boolean {
+/** `actions`: titles of the commands the plugin registered. */
+export function visible(e: PluginEntry, query: string, filter: Filter, off: Set<string>, actions: string[] = []): boolean {
   if (filter === "on" && off.has(e.name)) return false;
   if (filter === "off" && !off.has(e.name)) return false;
-  if ((filter === "theme" || filter === "extension") && e.kind !== filter) return false;
-  const q = query.trim().toLowerCase();
-  return !q || `${e.title} ${e.description} ${e.name}`.toLowerCase().includes(q);
+  const text = [e.title, e.description, e.name, ...actions].join(" ").toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }
