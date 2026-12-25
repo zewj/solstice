@@ -102,7 +102,7 @@ const api = {
     return platform.getGraphQLLoader()({ name, operation: op[0], sha256Hash: op[1], value: null }, variables);
   },
 
-  /** Spotify's own services, as is. Method lists: see README. */
+  /** Spotify's own services, as is. Method lists: see DOCS.md. */
   get playback(): any {
     return api.service("PlaybackAPI");
   },
@@ -120,7 +120,7 @@ const api = {
 
   /**
    * settings() opens the Solstice page at "Shortcuts & about", settings("file.js") at that plugin. settings.register({ fields | render, ... }) adds settings to
-   * the calling plugin's page: see Section in settings.ts and the README.
+   * the calling plugin's page: see Section in settings.ts and DOCS.md.
    */
   settings: Object.assign((plugin?: string): Page => (plugin ? openPlugin(plugin) : openPage("about")), { register: registerSettings }),
 

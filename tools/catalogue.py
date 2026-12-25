@@ -1,4 +1,4 @@
-# Rewrites the "## Plugins" section of README.md from each plugin's first comment sentence (the same rule as firstComment in
+# Rewrites the "## Plugins" section of DOCS.md from each plugin's first comment sentence (the same rule as firstComment in
 # loader/plugin-meta.ts, so this table and the in-app Plugins view agree). Run from the repo root.
 import os, re
 
@@ -32,7 +32,7 @@ section = (
     "(**Alt+Shift+K**). Plugins that change how Spotify looks start switched off.\n\n"
     "| File | What it does |\n|---|---|\n" + "\n".join(rows) + "\n\n"
 )
-s = open("README.md", encoding="utf-8").read()
+s = open("DOCS.md", encoding="utf-8").read()
 start, end = s.index("## Plugins (in `plugins/`)"), s.index("## Writing an extension")
-open("README.md", "w", encoding="utf-8", newline="\n").write(s[:start] + section + s[end:])
+open("DOCS.md", "w", encoding="utf-8", newline="\n").write(s[:start] + section + s[end:])
 print(len(rows), "plugins")
