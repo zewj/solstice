@@ -1,4 +1,5 @@
 //! The few Windows calls the watcher and `status` need.
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
@@ -139,6 +140,99 @@ pub fn pids_of(exe: &str) -> Vec<u32> {
     out
 }
 
+/// A COM object, released on drop. windows-sys has no COM interfaces, so methods are called by their place in the vtable.
+struct Com(*mut c_void);
+
+impl Com {
+    /// SAFETY: `F` must be the signature of method `index` of this interface.
+    unsafe fn method<F: Copy>(&self, index: usize) -> F {
+        let vtable = *(self.0 as *const *const *const c_void);
+        std::mem::transmute_copy(&*vtable.add(index))
+    }
+
+    /// The object a call wrote to its out pointer.
+    fn made(call: impl FnOnce(*mut *mut c_void) -> i32) -> Option<Com> {
+        let mut p = null_mut();
+        (call(&mut p) >= 0 && !p.is_null()).then_some(Com(p))
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { self.method::<unsafe extern "system" fn(*mut c_void) -> u32>(2)(self.0) };
+    }
+}
+
+/// Every recording stream on this PC as (is it running, process id). None when Windows' audio service can't be asked.
+/// The microphone entries under CapabilityAccessManager would be simpler, but Windows 11 doesn't list every app there.
+fn recording_sessions() -> Option<Vec<(bool, u32)>> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    unsafe {
+        if CoInitializeEx(null(), COINIT_MULTITHREADED as u32) < 0 {
+            return None;
+        }
+        let out = read_recording_sessions();
+        CoUninitialize();
+        out
+    }
+}
+
+/// SAFETY: COM must be initialized on this thread. Indexes and signatures are those in mmdeviceapi.h and audiopolicy.h.
+unsafe fn read_recording_sessions() -> Option<Vec<(bool, u32)>> {
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    const ENUMERATOR: GUID = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C4579291692E);
+    const IMM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
+    const IAUDIO_SESSION_MANAGER2: GUID = GUID::from_u128(0x77AA99A0_1BD6_484F_8BC7_2C654C9A9B6F);
+    const IAUDIO_SESSION_CONTROL2: GUID = GUID::from_u128(0xBFB7FF88_7239_4FC9_8FA2_07C950BE9C6D);
+    const CAPTURE: i32 = 1;
+    const DEVICE_ACTIVE: u32 = 1;
+    const SESSION_ACTIVE: i32 = 1;
+    type Out = *mut *mut c_void;
+    type Get<T> = unsafe extern "system" fn(*mut c_void, *mut T) -> i32;
+    type Item<I> = unsafe extern "system" fn(*mut c_void, I, Out) -> i32;
+    type Enum = unsafe extern "system" fn(*mut c_void, i32, u32, Out) -> i32;
+    type Activate = unsafe extern "system" fn(*mut c_void, *const GUID, u32, *const c_void, Out) -> i32;
+    type Query = unsafe extern "system" fn(*mut c_void, *const GUID, Out) -> i32;
+
+    let enumerator = Com::made(|p| CoCreateInstance(&ENUMERATOR, null_mut(), CLSCTX_ALL, &IMM_DEVICE_ENUMERATOR, p))?;
+    let devices = Com::made(|p| enumerator.method::<Enum>(3)(enumerator.0, CAPTURE, DEVICE_ACTIVE, p))?;
+    let mut count = 0u32;
+    devices.method::<Get<u32>>(3)(devices.0, &mut count);
+    let mut out = vec![];
+    for i in 0..count {
+        // A device unplugged meanwhile is skipped.
+        let Some(device) = Com::made(|p| devices.method::<Item<u32>>(4)(devices.0, i, p)) else { continue };
+        let Some(manager) = Com::made(|p| device.method::<Activate>(3)(device.0, &IAUDIO_SESSION_MANAGER2, CLSCTX_ALL, null(), p)) else {
+            continue;
+        };
+        let Some(sessions) = Com::made(|p| manager.method::<Get<*mut c_void>>(5)(manager.0, p)) else { continue };
+        let mut n = 0i32;
+        sessions.method::<Get<i32>>(3)(sessions.0, &mut n);
+        for j in 0..n {
+            let Some(session) = Com::made(|p| sessions.method::<Item<i32>>(4)(sessions.0, j, p)) else { continue };
+            let Some(session) = Com::made(|p| session.method::<Query>(0)(session.0, &IAUDIO_SESSION_CONTROL2, p)) else { continue };
+            let (mut state, mut pid) = (0i32, 0u32);
+            session.method::<Get<i32>>(3)(session.0, &mut state);
+            session.method::<Get<u32>>(14)(session.0, &mut pid);
+            out.push((state == SESSION_ACTIVE, pid));
+        }
+    }
+    Some(out)
+}
+
+/// Whether one of the `apps` processes (looked up by exe name) has a running stream.
+fn records(sessions: &[(bool, u32)], apps: &[&str], pids_of: impl Fn(&str) -> Vec<u32>) -> bool {
+    let recording: Vec<u32> = sessions.iter().filter(|(running, pid)| *running && *pid != 0).map(|(_, pid)| *pid).collect();
+    !recording.is_empty() && apps.iter().any(|exe| pids_of(exe).iter().any(|pid| recording.contains(pid)))
+}
+
+/// Whether Discord's desktop app is recording the microphone, which it does during a call. None when that can't be found out.
+pub fn discord_in_call() -> Option<bool> {
+    const DISCORD: [&str; 4] = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe", "DiscordDevelopment.exe"];
+    Some(records(&recording_sessions()?, &DISCORD, pids_of))
+}
+
 /// Local time as (year, month, day, hour, minute, second).
 pub fn local_time() -> [u16; 6] {
     let mut t = unsafe { std::mem::zeroed() };
@@ -197,6 +291,24 @@ pub fn notify(title: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_needs_a_running_stream_of_that_app() {
+        let pids = |exe: &str| if exe == "Discord.exe" { vec![10, 11] } else { vec![] };
+        let check = |sessions: &[(bool, u32)]| records(sessions, &["DiscordPTB.exe", "Discord.exe"], pids);
+        assert!(check(&[(false, 5), (true, 11)]), "any of its processes");
+        assert!(!check(&[(false, 10)]), "stream left open after a call");
+        assert!(!check(&[(true, 5)]), "another app records");
+        assert!(!check(&[]));
+        assert!(!records(&[(true, 0)], &["x.exe"], |_| vec![0]), "pid 0 is Windows itself");
+    }
+
+    /// Walks the real COM interfaces: a wrong vtable index or signature would crash here.
+    #[test]
+    fn recording_sessions_can_be_read_twice() {
+        let shape = |s: Option<Vec<(bool, u32)>>| s.is_some(); // None on a machine without the audio service
+        assert_eq!(shape(recording_sessions()), shape(recording_sessions()));
+    }
 
     #[test]
     fn fill_cuts_and_terminates() {

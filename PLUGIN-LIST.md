@@ -121,3 +121,6 @@
 98. ✅ Update Checker: `update-checker.js`
 99. ✅ Snippet Runner: `snippet-runner.js`
 100. ✅ Profile Switcher: `profile-switcher.js`
+
+## Added later
+101. ✅ Keep Playing in Calls: `keep-playing.js` (undoes Discord's pause; needs the background watcher)

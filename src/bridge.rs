@@ -277,6 +277,8 @@ pub struct Bridge {
     dirs: Folders,
     /// Shows a folder in Explorer; replaced in tests.
     open: fn(&Path) -> bool,
+    /// Whether Discord is in a call; replaced in tests.
+    call: fn() -> Option<bool>,
 }
 
 impl Bridge {
@@ -401,6 +403,10 @@ impl Bridge {
                 Ok(()) => (204, String::new()),
                 Err(e) => (500, e.to_string()),
             },
+            ("GET", "/call") => match (self.call)() {
+                Some(on) => (200, format!("{{\"discord\":{on}}}")),
+                None => (500, "Windows' audio service didn't answer".into()),
+            },
             ("GET", "/themes") => themes::list(&self.dirs),
             ("POST", "/themes") => themes::save(&self.dirs, &req.body),
             ("POST", "/open") => self.open(&req.body),
@@ -464,8 +470,8 @@ pub fn serve(listener: TcpListener, bridge: Arc<Bridge>) {
     }
 }
 
-fn new_bridge(cfg: Config, out_dir: PathBuf, dirs: Folders, open: fn(&Path) -> bool) -> Arc<Bridge> {
-    Arc::new(Bridge { cfg, out_dir, state: Mutex::default(), wake: Condvar::new(), active: AtomicUsize::new(0), dirs, open })
+fn new_bridge(cfg: Config, out_dir: PathBuf, dirs: Folders, open: fn(&Path) -> bool, call: fn() -> Option<bool>) -> Arc<Bridge> {
+    Arc::new(Bridge { cfg, out_dir, state: Mutex::default(), wake: Condvar::new(), active: AtomicUsize::new(0), dirs, open, call })
 }
 
 /// Called once by the watcher (which holds the single-instance lock): bind the stored port (a new one only if it's
@@ -483,7 +489,7 @@ pub(crate) fn start(hotkeys_file: PathBuf, dirs: Folders) -> Res<Config> {
             l
         }
     };
-    let bridge = new_bridge(cfg.clone(), home()?, dirs.clone(), win::open_folder);
+    let bridge = new_bridge(cfg.clone(), home()?, dirs.clone(), win::open_folder, win::discord_in_call);
     let b = bridge.clone();
     std::thread::spawn(move || serve(listener, b));
     for dir in [dirs.themes, dirs.plugins] {
@@ -672,7 +678,7 @@ mod tests {
     /// Its theme folders sit next to `out`'s files and nothing is ever opened.
     fn test_bridge(cfg: Config, out: PathBuf) -> Arc<Bridge> {
         let dirs = Folders { themes: out.join("themes"), plugins: out.join("extensions") };
-        new_bridge(cfg, out, dirs, |_| panic!("opened a folder"))
+        new_bridge(cfg, out, dirs, |_| panic!("opened a folder"), || Some(true))
     }
 
     fn req(raw: &str) -> Result<Request, u16> {
@@ -918,7 +924,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("solstice-routes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out);
         let dirs = Folders { themes: out.join("themes"), plugins: out.join("extensions") };
-        let b = new_bridge(cfg(), out.clone(), dirs, |p| p.is_dir());
+        let b = new_bridge(cfg(), out.clone(), dirs, |p| p.is_dir(), || None);
         let send = |method: &str, path: &str, token: &str, body: &str| {
             let raw = format!(
                 "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:4711\r\nOrigin: {SPOTIFY}\r\nX-Solstice-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
@@ -944,6 +950,20 @@ mod tests {
         assert_eq!(send("POST", "/themes", &t, &css(MAX_THEME_BODY)), Err(413));
         assert_eq!(send("POST", "/open", &t, &css(MAX_BODY)), Err(413), "only /themes takes more");
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn test_call_route() {
+        let mut b = test_bridge(cfg(), std::env::temp_dir());
+        let get = |b: &Bridge, token: &str| {
+            b.respond(&req(&format!("GET /call HTTP/1.1\r\nHost: 127.0.0.1:4711\r\nX-Solstice-Token: {token}\r\n\r\n")).unwrap())
+        };
+        assert_eq!(get(&b, "no").0, 401);
+        assert_eq!(get(&b, &cfg().token), (200, "{\"discord\":true}".into()));
+        Arc::get_mut(&mut b).unwrap().call = || Some(false);
+        assert_eq!(get(&b, &cfg().token), (200, "{\"discord\":false}".into()));
+        Arc::get_mut(&mut b).unwrap().call = || None;
+        assert_eq!(get(&b, &cfg().token).0, 500);
     }
 
     #[test]

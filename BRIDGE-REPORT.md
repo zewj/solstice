@@ -37,6 +37,14 @@ All need the same token, Origin and Host as the other routes. Bodies are JSON.
 - **413:** refused before the Origin is known, so it has no CORS headers and the page only sees a failed request. The page should check the size itself.
 - **Not checked live:** Explorer opening from the watcher, and the page side.
 
+## Call route
+
+`GET /call` (same token, Origin and Host) answers `{"discord":true}` while Discord's desktop app records the microphone, or 500 when Windows' audio service doesn't answer. `keep-playing.js` asks only when the music pauses; nothing is polled.
+
+- It reads the recording sessions of every active microphone through Core Audio (`src/win.rs`) and compares their process ids with `Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe` and `DiscordDevelopment.exe`. No admin rights, and Discord isn't touched.
+- The registry's `CapabilityAccessManager\ConsentStore\microphone` list was tried first. On Windows 11 build 26300 it had no entry for Discord while Discord had a running recording session, so it can't be relied on.
+- Discord's microphone test in its settings also counts as a call. Discord in a browser doesn't.
+
 ## Verified live
 
 All of this ran from the non-admin session, with Spotify 1.3.13 minimized and `document.visibilityState` "hidden", and Spotify's volume muted for the playback tests:

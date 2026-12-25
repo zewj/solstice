@@ -107,6 +107,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `home-assistant.js` | Home Assistant: fires a Home Assistant webhook trigger when a track starts or playback pauses. |
 | `instant-replay.js` | Instant Replay: jump back in the current track. |
 | `karaoke.js` | Karaoke: fullscreen synced lyrics, the current line large with the next one below it. |
+| `keep-playing.js` | Keep playing: starts the music again when Discord pauses it during a call or screen share. |
 | `label-explorer.js` | Label explorer: finds more albums from the playing album's record label, each with Play and Open buttons. |
 | `liked-filter.js` | Liked filter: filter Liked Songs by artist, release years, explicit or date added, then play, queue or save the result. |
 | `loop-section.js` | Loop Section: A-B repeat inside the current track; changing track clears it. |
@@ -240,6 +241,8 @@ All fields are read again after one of the plugin's actions runs, or when it cal
 Inside Spotify, the loader gets rspack's `require` by pushing a fake chunk onto `rspackChunk`, finds the platform object in the React tree, and resolves services from `platform.getRegistry()` with the `Symbol("PlayerAPI")`-style tokens it finds by searching module source. Nothing depends on minified names or module ids.
 
 The patcher also lists every GraphQL operation in `xpui.spa` with its query hash (`window.solsticeGql`); the loader finds the ones in Spotify's built-in snapshot by module source. So `solstice.graphql()` can call any of them the way Spotify does, with your own login, without a Web API key.
+
+`solstice-watch.exe` also answers the page on 127.0.0.1. One of its routes, `GET /call`, says whether Discord is using the microphone; `keep-playing.js` asks it when the music pauses.
 
 After a Spotify update breaks something, copy `tools/probe.js` into the extensions folder, restart Spotify, and it shows a report of the modules, services and player state it finds.
 
