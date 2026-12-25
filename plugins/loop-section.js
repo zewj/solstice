@@ -8,6 +8,9 @@
   let a = null, b = null, uri = null, timer = null, seekedAt = 0;
   let last = 0, lastAt = 0, outside = false; // outside: you scrubbed past B, so playback is left alone until it is before B again
 
+  // For skip-intros: an outro mark must not end a track while it loops.
+  globalThis.solsticeLoopUri = () => (a != null && b != null && !outside ? uri : null);
+
   const clear = () => {
     clearInterval(timer);
     a = b = uri = timer = null;

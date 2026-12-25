@@ -10,7 +10,7 @@ const seeks = [];
 const state = { item: { uri: "spotify:track:a", duration: { milliseconds: 60_000 } }, isPaused: false, positionAsOfTimestamp: 0, timestamp: now };
 const seek = (ms) => Object.assign(state, { positionAsOfTimestamp: ms, timestamp: now });
 
-vm.runInNewContext(readFileSync(new URL("./loop-section.js", import.meta.url), "utf8"), {
+const ctx = vm.createContext({
   console,
   Date: { now: () => now },
   setInterval: (fn) => ((tick = fn), 1),
@@ -22,6 +22,7 @@ vm.runInNewContext(readFileSync(new URL("./loop-section.js", import.meta.url), "
     ui: { toast: () => {} },
   },
 });
+vm.runInContext(readFileSync(new URL("./loop-section.js", import.meta.url), "utf8"), ctx);
 await new Promise((r) => setTimeout(r));
 const play = (ms) => {
   for (let t = 0; t < ms; t += 250) (now += 250), tick?.();
@@ -30,7 +31,9 @@ const mark = (which, at) => (seek(at), cmds[`loop-section.${which}`].run());
 
 // Loops as soon as B is set, and again when playback reaches B.
 mark("a", 10_000);
+assert.equal(ctx.solsticeLoopUri(), null);
 mark("b", 15_000);
+assert.equal(ctx.solsticeLoopUri(), "spotify:track:a");
 play(250);
 assert.deepEqual(seeks, [10_000]);
 play(5250);
@@ -40,6 +43,7 @@ assert.deepEqual(seeks, [10_000, 10_000]);
 seek(30_000);
 play(3000);
 assert.equal(seeks.length, 2);
+assert.equal(ctx.solsticeLoopUri(), null);
 seek(14_000);
 play(1500);
 assert.equal(seeks.length, 3);
@@ -69,4 +73,5 @@ assert.deepEqual(seeks, [50_000]);
 state.item = { ...state.item, uri: "spotify:track:b" };
 play(250);
 assert.equal(tick, null);
+assert.equal(ctx.solsticeLoopUri(), null);
 console.log("ok");

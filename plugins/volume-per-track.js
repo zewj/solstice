@@ -11,12 +11,32 @@
   let chain = Promise.resolve(); // one apply at a time: a fast skip must not read the volume mid-set
   const queue = (uri) => (chain = chain.then(() => apply(uri)).catch((e) => console.warn("[volume-per-track]", e)));
 
+  // While these keys are stored, that plugin is moving the volume and will put it back. A fade takes 60 s: a key that
+  // stays much longer was left by a crash and its plugin is off, so it is ignored.
+  const FADE_MAX_MS = 150000;
+  const fades = [["sleep-timer-plus", "restoreVolume"], ["alarm-clock", "rampTarget"]].map(([ns, key]) => ({ store: solstice.storage(ns), key, since: 0 }));
+  const fading = () =>
+    fades.filter((f) => {
+      if (f.store.get(f.key, null) == null) return void (f.since = 0);
+      f.since ||= Date.now();
+      return Date.now() - f.since < FADE_MAX_MS;
+    }).length > 0;
+  let waiting = false; // a fade is on: the current track's volume is set once it is over
+  const afterFade = () =>
+    setTimeout(() => {
+      if (fading()) return afterFade();
+      // One more second: alarm-clock drops its key just before its last volume change lands.
+      setTimeout(() => ((waiting = false), queue(lastUri)), 1000);
+    }, 1000);
+
   // "base" is your normal volume, kept while an offset track plays so it can be put back. Stored, so a reload doesn't lose it.
   async function apply(uri) {
     const off = store.get("offsets", {})[uri] ?? 0;
     let base = store.get("base", null);
     if (base == null && !off) return;
     const now = Number(await solstice.playback.getVolume());
+    if (waiting) return;
+    if (fading()) return (waiting = true), void afterFade();
     if (!(now >= 0 && now <= 1)) {
       console.warn("[volume-per-track] getVolume returned", now);
       return toast("couldn't read the volume (Spotify changed?)");

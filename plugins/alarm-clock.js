@@ -58,15 +58,20 @@
     if (!cfg) return;
     endRamp(); // an earlier ring may never have been stopped (Esc, media key): start over cleanly
     alarmDialog?.close();
-    const now = await solstice.playback.getVolume();
+    // Sleep Timer+ cancels its timer on this, and fills in the volume from before its fade if it was fading.
+    const detail = { volume: null };
+    window.dispatchEvent(new CustomEvent("solstice:alarm", { detail }));
+    const now = detail.volume ?? (await solstice.playback.getVolume());
     // shortcut: assumes volume is 0..1; 0.5 is only used when the volume was at 0.
     const target = now > 0 ? now : 0.5;
     ringing = true;
     store.set("rampTarget", target);
-    await setVolume(0);
     // Volume follows the clock, not tick count: a hidden window throttles timers.
     const started = Date.now();
     ramp = { target, timer: setInterval(() => (Date.now() - started >= RAMP_MS ? endRamp() : setVolume((target * (Date.now() - started)) / RAMP_MS)), 1000) };
+    const mine = ramp;
+    await setVolume(0);
+    if (ramp !== mine) return; // stopped while we waited
     // Not awaited: if play() hangs, the ramp still brings the volume back.
     Promise.resolve()
       .then(() => solstice.player.play(cfg.uri))

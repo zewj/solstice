@@ -40,7 +40,7 @@
       if (at < Math.min(m.intro, 5000)) solstice.player.seek(m.intro);
     }
     // Only when normal playback crosses the mark (one tick-sized step), so scrubbing into or past the outro doesn't skip.
-    if (m.outro && !outroDone && prev < m.outro && at >= m.outro && at - prev < 2000) {
+    if (m.outro && !outroDone && prev < m.outro && at >= m.outro && at - prev < 2000 && globalThis.solsticeLoopUri?.() !== uri) {
       outroDone = true;
       solstice.player.next();
     }

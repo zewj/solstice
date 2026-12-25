@@ -3,6 +3,7 @@
 (async () => {
   await solstice.ready;
   const store = solstice.storage("resume-position");
+  const skipIntros = solstice.storage("skip-intros");
   const LONG = 10 * 60000;
   const pos = (s) => s.positionAsOfTimestamp + (s.isPaused ? 0 : (Date.now() - s.timestamp) * (s.speed || 1));
   const len = (s) => [s.item?.duration, s.duration].map((d) => (typeof d === "number" ? d : d?.milliseconds)).find((d) => d > 0);
@@ -10,7 +11,8 @@
   let lastUri = null;
   let sampler = null;
 
-  // Saves the position every 5 s while a long track is current; forgets it in the last 30 s (finished).
+  // Saves the position every 5 s while a long track is current; forgets it in the last 30 s (finished), or at an outro
+  // marked in skip-intros. Well past that mark the track is still being played, so its position is saved again.
   function sample() {
     try {
       const s = solstice.player.state();
@@ -20,7 +22,9 @@
       if (!Number.isFinite(p)) return;
       const all = store.get("positions", {});
       delete all[uri]; // re-adding moves it to the newest end
-      if (!(p > len(s) - 30000)) all[uri] = Math.floor(p);
+      const outro = skipIntros.get("marks", {})[uri]?.outro;
+      const atOutro = p > outro - 30000 && p < outro + 5000;
+      if (!(p > len(s) - 30000) && !atOutro) all[uri] = Math.floor(p);
       for (const k of Object.keys(all).slice(0, -200)) delete all[k]; // keep the 200 newest
       store.set("positions", all);
     } catch (e) {

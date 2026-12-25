@@ -10,13 +10,14 @@ let state;
 let dialog;
 let positions = { "spotify:episode:a": 1_200_000 };
 const seeks = [];
+const marks = {};
 vm.runInNewContext(readFileSync(new URL("./resume-position.js", import.meta.url), "utf8"), {
   console: { warn: (...a) => warnings.push(a) },
   setInterval: (fn) => ((sample = fn), 1),
   clearInterval: () => (sample = null),
   solstice: {
     ready: Promise.resolve(),
-    storage: () => ({ get: () => structuredClone(positions), set: (k, v) => (positions = v) }),
+    storage: (ns) => ({ get: () => structuredClone(ns === "skip-intros" ? marks : positions), set: (k, v) => (positions = v) }),
     player: { onChange: (fn) => (onChange = fn), state: () => state, seek: (ms) => seeks.push(ms) },
     ui: { dialog: (d) => ((dialog = d), { el: { addEventListener() {} }, close() {} }) },
   },
@@ -52,6 +53,14 @@ assert.equal(positions["spotify:episode:a"], 1_300_000);
 state = at("a", 3_580_000);
 sample();
 assert.equal("spotify:episode:a" in positions, false);
+
+// Just before an outro marked in skip-intros counts as finished too; well past it does not.
+marks["spotify:episode:a"] = { outro: 660_000 };
+for (const [ms, saved] of [[600_000, 600_000], [655_000, undefined], [660_400, undefined], [700_000, 700_000]]) {
+  state = at("a", ms);
+  sample();
+  assert.equal(positions["spotify:episode:a"], saved);
+}
 assert.deepEqual(warnings, []);
 
 console.log("resume-position: ok");

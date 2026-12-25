@@ -7,7 +7,7 @@
   const toast = (t) => solstice.ui.toast(`Sleep Timer+: ${t}`);
   const setVol = (v) => solstice.playback.setVolume(Math.min(1, Math.max(0, v)));
   const FADE_MS = 60000;
-  let mode = null; // {kind:"time", end} | {kind:"songs", left} | {kind:"album", album, heard}
+  let mode = null; // {kind:"time", end} | {kind:"songs", left} | {kind:"album", album, heard}; the last two also keep {last, played}
   let timer = null;
 
   // Pause (if asked) and put the pre-fade volume back. The volume is kept in storage so a reload mid-fade restores it too.
@@ -58,19 +58,31 @@
     const pos = s.positionAsOfTimestamp + (s.isPaused ? 0 : (now - s.timestamp) * (s.speed || 1));
     const last = m.last; // unset on the first look, which just records the current track
     m.last = { uri, pos, now, isPaused: s.isPaused, dur: s.item.duration?.milliseconds ?? s.item.duration };
-    if (!last) return m.heard?.add(uri);
+    if (!last) {
+      m.played = pos;
+      return m.heard?.add(uri);
+    }
     const elapsed = last.isPaused ? 0 : now - last.now;
+    m.played += elapsed;
     const playedOut = last.pos + elapsed >= last.dur - 15000; // 15 s covers Spotify's longest crossfade
     const looped = uri === last.uri && playedOut && pos < last.pos && pos <= elapsed + 2000;
     if (uri === last.uri && !looped) return;
+    const skipped = m.played < Math.min(5000, last.dur / 2); // by Auto-skip, say: not a song you heard
+    m.played = 0;
     if (m.kind === "songs") {
-      if (--m.left <= 0) return stop("paused after your songs");
+      if (!skipped && --m.left <= 0) return stop("paused after your songs");
       return;
     }
     // With repeat on the album never ends by itself: coming round to a track already heard counts as the end.
     if (s.item.album?.uri !== m.album || (playedOut && m.heard.has(uri))) return stop("album over, paused");
     m.heard.add(uri);
   }
+
+  // An alarm going off ends last night's timer, or it would pause the alarm's music.
+  window.addEventListener("solstice:alarm", (e) => {
+    e.detail.volume = store.get("restoreVolume", null);
+    if (mode) stop(null, false).catch((err) => console.warn("[sleep-timer-plus]", err));
+  });
 
   function startTimer(next, fn, ms) {
     clearInterval(timer);

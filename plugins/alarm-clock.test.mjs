@@ -25,6 +25,8 @@ async function boot(mem = new Map()) {
     Date: FakeDate,
     setInterval: (fn) => (app.timers.set(++id, fn), id),
     clearInterval: (i) => app.timers.delete(i),
+    window: new EventTarget(),
+    CustomEvent,
     document: { createElement: (t) => (t === "input" ? (app.inputs = [...(app.inputs ?? []), element(t)]).at(-1) : element(t)) },
     solstice: {
       ready: Promise.resolve(),
@@ -85,6 +87,21 @@ app.cmds["alarm-clock.stop"].run();
 assert.equal(app.toasts.at(-1), "Snooze cancelled");
 await app.at("2026-06-03T07:40:00");
 assert.equal(app.plays, 1);
+
+// Every way out clears rampTarget (volume-per-track.js stands down while it exists), Stop during the first volume change too.
+now = new Date("2026-06-04T07:30:10").getTime();
+for (const fn of [...app.timers.values()]) fn();
+while (!app.mem.has("rampTarget")) await Promise.resolve();
+app.cmds["alarm-clock.stop"].run();
+await settle();
+assert.equal(app.plays, 1);
+assert.equal(app.volume, 0.8);
+assert.ok(!app.mem.has("rampTarget"));
+await app.at("2026-06-05T07:30:10");
+assert.ok(app.mem.has("rampTarget"));
+await app.at("2026-06-05T07:31:20"); // ramp finished
+assert.equal(app.volume, 0.8);
+assert.ok(!app.mem.has("rampTarget"));
 
 // 23:59, first checked after midnight: rings once. Setting it just after midnight does not ring at once.
 now = new Date("2026-06-01T20:00:00").getTime();
