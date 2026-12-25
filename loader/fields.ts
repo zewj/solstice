@@ -1,6 +1,6 @@
 // Turns one registered settings section into form controls for the plugin's page.
 import type { Field, Option, Section } from "./settings";
-import { button } from "./ui";
+import { button, toast } from "./ui";
 
 type Props = Record<string, unknown>;
 /** Small element builder: properties, except aria-*, data-* and role, which are attributes. Text is never parsed as HTML. */
@@ -32,7 +32,14 @@ export type Mounted = { el: HTMLElement; refresh: () => void; cleanup: () => voi
 export function mountSection(section: Section, ran: () => void): Mounted {
   const el = h("div", { className: "solp-section" });
   if (section.title) el.append(h("h5", { textContent: section.title }));
-  const fields = (section.fields ?? []).map((f) => mountField(f, ran));
+  const fields = [...(section.fields ?? [])].map((f) => {
+    try {
+      return mountField(f, ran);
+    } catch (e) {
+      console.error("[solstice] settings field", e);
+      return { el: h("p", { className: "solp-error", textContent: `A setting couldn't be shown: ${message(e)}` }), refresh() {} };
+    }
+  });
   el.append(...fields.map((f) => f.el));
   let cleanup: void | (() => void);
   if (section.render) {
@@ -145,18 +152,20 @@ function mountField(f: Field, ran: () => void): { el: HTMLElement; refresh: () =
     if (output) output.textContent = control.value + unit;
     shown = held();
   };
-  const read = async (keepStatus = false) => {
+  /** `from`: what the control held when this began. Typed on since: that newer text stays, and saves by itself. */
+  const read = async (keepStatus = false, from = held()) => {
     const mine = ++turn;
     try {
       if (f.type === "select") {
         const list = (await call<Option>(f.options)).map((o) => (typeof o === "string" ? { value: o, label: o } : o));
-        if (mine !== turn) return;
+        if (mine !== turn || held() !== from) return;
         options = list;
         control.replaceChildren(...list.map((o, i) => h("option", { value: String(i), textContent: o.label })));
+        from = held();
       }
       const v = await f.get();
       if (mine !== turn) return;
-      show(v);
+      if (held() === from) show(v);
       control.disabled = false;
       if (!keepStatus) say("");
     } catch (e) {
@@ -165,7 +174,9 @@ function mountField(f: Field, ran: () => void): { el: HTMLElement; refresh: () =
       say(`Couldn't read this setting: ${message(e)}`, true);
     }
   };
-  const save = async () => {
+  let queue = Promise.resolve(); // one save at a time: a slow old one must not land after a newer one
+  let pending = 0;
+  const save = () => {
     let value: any = control.value;
     if (f.type === "toggle") value = (control as HTMLInputElement).checked;
     else if (f.type === "select") value = options[Number(control.value)].value;
@@ -175,16 +186,22 @@ function mountField(f: Field, ran: () => void): { el: HTMLElement; refresh: () =
       }
       if (f.type !== "time") value = Number(control.value);
     }
-    const mine = ++turn;
+    const from = held();
+    turn++; // a read under way would bring back the old value
+    pending++;
     say("");
-    try {
-      await (f.set as (v: unknown) => unknown)(value);
-      if (mine === turn) await read(); // the plugin may have tidied the value
-    } catch (e) {
-      if (mine !== turn) return;
-      say(`Not saved: ${message(e)}`, true);
-      await read(true);
-    }
+    queue = queue.then(async () => {
+      let refused = "";
+      try {
+        await (f.set as (v: unknown) => unknown)(value);
+      } catch (e) {
+        refused = `Not saved: ${message(e)}`;
+      }
+      if (--pending) return; // a newer value is next in line
+      if (refused && !el.isConnected) toast(`${f.label}: ${refused}`, 6000);
+      if (refused) say(refused, true);
+      await read(!!refused, from); // the plugin may have tidied the value
+    });
   };
   control.disabled = true; // until the first read
   control.onchange = save;
@@ -192,7 +209,10 @@ function mountField(f: Field, ran: () => void): { el: HTMLElement; refresh: () =
   read();
   return {
     el,
-    // Leaves a value alone that is being typed and not saved yet.
-    refresh: () => void (document.activeElement === control && held() !== shown ? 0 : read(status.classList.contains("solp-error"))),
+    refresh() {
+      if (pending) return; // the save reads again when it is done
+      if (document.activeElement === control && held() !== shown) return; // being typed, not saved yet
+      read(status.classList.contains("solp-error"));
+    },
   };
 }

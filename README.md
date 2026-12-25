@@ -12,14 +12,29 @@ solstice uninstall   stop that and put Spotify back to original
 solstice status      is Spotify patched?
 ```
 
-Put themes (`*.css`) and extensions (`*.js`) in `%APPDATA%\solstice\extensions`. Solstice picks up changes within about 10 seconds; restart Spotify fully (tray → Quit, then reopen) to see them. A reload isn't enough: Spotify reads its UI files once at launch. File names may only use letters, digits, `.`, `_` and `-`.
+Put themes (`*.css`) in `%APPDATA%\solstice\themes` and plugins (`*.js`) in `%APPDATA%\solstice\extensions`; the Solstice page has a button that opens each folder. Themes apply as soon as you save the file, whichever editor you use. New or changed plugins need a full restart of Spotify (tray → Quit, then reopen), about 10 seconds after saving: Spotify reads its UI files once at launch, so a reload isn't enough. File names may only use letters, digits, `.`, `_` and `-`.
+
+## Custom CSS and themes
+
+On the Solstice page, **Themes** has:
+
+- **Custom CSS**: write CSS that applies as you type and saves by itself. It comes after every theme, so it wins. The switch turns it off and keeps the text.
+- **Theme files**: switch each on or off, open one to edit it, or make one with **New theme**. Edits apply as you type and are written to the file. If the file was also changed elsewhere, you choose which version to keep.
+
+The editor has line numbers, suggestions (Ctrl+Space; type `--` for Spotify's variables), find (Ctrl+F) and undo. Press Esc, then Tab to leave it with the keyboard.
+
+If your CSS makes Spotify unusable: Alt+Shift+K, then "Custom CSS: turn off". Custom CSS rules skip the Solstice page itself, and CSS that hides the page is switched off.
+
+Files and folders go through Solstice's background watcher. Without it, installed themes and Custom CSS still work, and theme files are read only.
+
+CSS from the earlier `theme-editor.js` plugin moves into Custom CSS the first time; you can delete that file.
 
 ## Inside Spotify
 
 | | |
 |---|---|
 | **Alt+Shift+K** | command palette: type to find any Solstice or plugin action, Enter runs it |
-| **Alt+Shift+O**, or the puzzle button next to Home | the Solstice page, between Spotify's top bar and the playback bar. **Plugins**: search, an on/off switch each, and for the selected one its description, actions and settings. **Themes**: switched live. **Shortcuts & about**: hotkeys, version, status |
+| **Alt+Shift+O**, or the puzzle button next to Home | the Solstice page, between Spotify's top bar and the playback bar. **Plugins**: search, an on/off switch each, and for the selected one its description, actions and settings. **Themes**: Custom CSS and your theme files, with an editor. **Shortcuts & about**: hotkeys, version, status |
 | **Alt+Shift+F5** | reload Spotify's window: applies plugins switched on or off (themes don't need it) |
 
 `solstice apply` / `restore` patch or unpatch once. After `install`, the background watcher re-applies within 10 seconds of a `restore`, so use `uninstall` to really undo.
@@ -114,7 +129,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `queue-saver.js` | Queue Saver: save what's playing plus everything coming up under a name, and queue it again later. |
 | `queue-shuffle-in-place.js` | Queue Shuffle in Place: shuffles the tracks you queued yourself; the playlist/album after them is left alone. |
 | `random-album.js` | Random album: play a random saved album, preferring ones you haven't played (from history.js and from what this plugin sees play). |
-| `resume-position.js` | Resume Position: remembers where you were in tracks and episodes over 10 minutes and offers to jump back there when one starts again. |
+| `resume-position.js` | Resume Position: remembers where you were in tracks and episodes over 10 minutes (set on its page) and offers to jump back there when one starts again. |
 | `romanize.js` | Romanize: romaji for Japanese kana and Revised Romanization for Korean under each lyric line. |
 | `sample-finder.js` | Sample finder: looks up the playing track on WhoSampled (its samples, covers and remixes) in your browser. |
 | `seasonal-themes.js` | Seasonal themes: Spotify's accent color changes with the season and a few holidays. |
@@ -122,15 +137,14 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `sidebar-customizer.js` | Sidebar customizer: hide and reorder Your Library's filter chips, and hide top-bar buttons. |
 | `similar-songs.js` | Similar songs: a radio from the current track, built from related artists' top tracks (and the artist's own). |
 | `skip-intros.js` | Skip Intros: mark where a track's intro ends and its outro starts; it then starts past the intro and skips at the outro. |
-| `sleep-timer-plus.js` | Sleep Timer+: pause after N minutes (fading the volume out over the last minute), after N songs, or when the current album ends; volume goes back to where it was. |
+| `sleep-timer-plus.js` | Sleep Timer+: pause after N minutes (fading the volume out over the last minute, or as set on its page), after N songs, or when the current album ends; volume goes back to where it was. |
 | `smart-playlists.js` | Smart playlists: rules over your Liked Songs (artist is/contains, liked after, duration, explicit) that rebuild into a real playlist on demand. |
 | `smart-shuffle.js` | Smart Shuffle: true random shuffle of the tracks you queued, never the same artist twice in a row, with anything played in the last 50 tracks moved to the end. |
 | `snippet-runner.js` | Snippet runner: keep small JS and CSS snippets; run JS on demand or at startup, switch CSS on and off. |
 | `song-link.js` | Song link: copies a link to the current track that opens in any streaming service (song.link), or its Spotify link. |
-| `stats-dashboard.js` | Stats: top tracks, artists and albums from the local play history (history.js). |
+| `stats-dashboard.js` | Stats dashboard: top tracks, artists and albums from the local play history (history.js). |
 | `streaks.js` | Streaks: days in a row you've listened, overall and per artist, from the local play history (history.js). |
 | `tag-system.js` | Tag system: your own tags on tracks (#gym, #study), kept on this PC. |
-| `theme-editor.js` | Theme editor: write CSS that applies to Spotify as you type; saved between restarts. |
 | `update-checker.js` | Update checker: tells you when Spotify updated itself and whether Solstice still reaches its services. |
 | `vim-keys.js` | Vim keys: j/k move through track rows, Enter plays, g g / G jump to first / last, / focuses search. |
 | `volume-per-track.js` | Volume per Track: remember "a bit louder/quieter" for specific tracks; applied whenever they play and undone after. |
@@ -171,10 +185,12 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | `solstice.ui.button(label, primary, onClick)` | a styled `<button>` |
 | `solstice.ui.confirm(title, text, confirmLabel)` | promise: `true` if confirmed, `false` if cancelled or closed |
 | `solstice.ui.palette()` | open the command palette |
-| `solstice.settings()` | open the Solstice page at "Shortcuts & about"; returns `{ el, close }` (`el` fires `close`) |
+| `solstice.settings(file?)` | open the Solstice page at "Shortcuts & about", or with a file name (`"webhooks.js"`) at that plugin, or the plugin list if it isn't installed; returns `{ el, close }` (`el` fires `close`) |
 | `solstice.settings.register({ … })` | add settings to the plugin's page, see below; returns `{ refresh }` |
 | `solstice.plugins()` | open the Solstice page at the plugins; does nothing while a Solstice dialog is open |
 | `solstice.version` | Solstice's version |
+
+Play history is kept on this PC in Spotify's IndexedDB with no limit. If IndexedDB is unavailable, the latest 5,000 plays are kept. A plugin that reads plays should copy `loadPlays()` from `plugins/history.js`; `solstice.history.plays` in localStorage holds only plays waiting to be moved.
 
 ### Settings on the plugin's page
 
@@ -202,7 +218,7 @@ solstice.settings?.register?.({
 | `hideCommands?` | ids of commands that only flip one of these settings: no button on the page, still in the palette |
 | `file?` | the plugin's file name. Only needed when `register` isn't called from the plugin's own file |
 
-All fields are read again after one of the plugin's actions runs, or when it calls `refresh()`.
+All fields are read again after one of the plugin's actions runs, or when it calls `refresh()`. `refresh()` doesn't call `render` again: a section with `render` redraws its own part.
 
 ### Spotify's services (raw)
 
@@ -231,7 +247,7 @@ After a Spotify update breaks something, copy `tools/probe.js` into the extensio
 
 ```
 npm install
-npm run build                                  # loader/solstice.ts -> dist/solstice.js
+npm run build                                  # loader/ -> dist/solstice.js and dist/solstice-editor.js
 $env:CARGO_HOME = "$env:USERPROFILE\.cargo"   # only if the default CARGO_HOME isn't writable
 cargo test --release
 cargo build --release                          # target\release\solstice.exe + solstice-watch.exe

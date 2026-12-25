@@ -46,7 +46,7 @@
 37. ✅ Floating Lyrics Window: `floating-lyrics.js` (Picture-in-Picture window, the way Spotify's own mini player works; opens from the palette, needs the Lyrics plugin)
 
 ## Visuals & UI
-38. ✅ Theme Engine: `theme-editor.js`
+38. ✅ Theme Engine: built in: Custom CSS and theme files on the Solstice page
 39. ✅ Dynamic Accent Color: `dynamic-accent.js`
 40. ✅ Fullscreen Now Playing: `fullscreen-now-playing.js`
 41. ❌ Visualizer: needs the audio

@@ -1,11 +1,14 @@
 // The Solstice page: plugins with their actions and settings, themes, shortcuts. It covers Spotify's main area between the
 // top bar and the now-playing bar, isn't modal, and gets out of the way when the user goes somewhere in Spotify.
 import { categoryOf, CATEGORIES, WORKS_ON_SPOTIFY_PAGE, YOUR_FILES } from "./categories";
+import { customCssOn, setCustomCssOn } from "./custom-css";
 import { h, type Mounted, mountSection, switchBox } from "./fields";
 import { PAGE_CSS } from "./page-css";
 import { entry, type Filter, type PluginEntry, visible } from "./plugin-meta";
 import { disabled, isRunning, isTheme, pendingReload, problems, rereads, sectionsOf, setEnabled, userFiles } from "./settings";
-import { button, type Command, commandsOf, onChanged, openPalette, runCommand, toast } from "./ui";
+import { themeList } from "./themes";
+import { folderButton, showCustomCss, themesView, type View } from "./themes-view";
+import { button, type Command, commandsOf, luminance, onChanged, openPalette, runCommand, toast } from "./ui";
 
 export type Tab = "plugins" | "themes" | "about";
 export type Page = { el: HTMLElement; close: () => void };
@@ -45,6 +48,24 @@ function source(name: string): Promise<string | null> {
 
 export const togglePage = () => (page ? page.close() : void openPage());
 
+/** On one plugin's page, by file name with or without ".js"; an unknown name opens the list. */
+export function openPlugin(name: string): Page {
+  const file = name.endsWith(".js") ? name : `${name}.js`;
+  const known = userFiles().includes(file);
+  if (known) lastPlugin = file;
+  const p = openPage("plugins");
+  if (known) p.el.querySelector<HTMLElement>(".solp-body")!.dataset.view = "detail"; // narrow windows show one or the other
+  return p;
+}
+
+export function openCustomCss(): Page {
+  showCustomCss();
+  const p = openPage("themes");
+  p.el.querySelector<HTMLElement>(".solp-body")!.dataset.view = "detail";
+  p.el.querySelector<HTMLElement>(".solp-code textarea,.solp-code [contenteditable]")?.focus();
+  return p;
+}
+
 export function openPage(tab: Tab = lastTab): Page {
   if (page) {
     page.show(tab);
@@ -56,7 +77,7 @@ export function openPage(tab: Tab = lastTab): Page {
   const opener = document.activeElement as HTMLElement | null;
   const undo: (() => void)[] = [];
   const entries = new Map<string, PluginEntry & { state: "loading" | "ready" | "failed" }>(
-    userFiles().map((n) => [n, { ...entry(n), state: "loading" }]),
+    userFiles().filter((n) => !isTheme(n)).map((n) => [n, { ...entry(n), state: "loading" }]),
   );
 
   const tabs = {} as Record<Tab, HTMLButtonElement>;
@@ -79,8 +100,8 @@ export function openPage(tab: Tab = lastTab): Page {
     ),
   );
 
-  /** What the current tab needs to do when something changed, a description arrived, or it is left. */
-  let view: { changed: () => void; described: (name: string) => void; reread: (file: string) => void; leave: () => void };
+  const nothing: View = { changed() {}, described() {}, reread() {}, leave() {} };
+  let view = nothing;
 
   const renderReload = () => {
     const n = pendingReload().length;
@@ -100,12 +121,19 @@ export function openPage(tab: Tab = lastTab): Page {
 
   function show(tab: Tab) {
     commitTyping();
-    view?.leave();
+    view.leave();
+    view = nothing;
     lastTab = tab;
     for (const id of Object.keys(tabs) as Tab[]) id === tab ? tabs[id].setAttribute("aria-current", "page") : tabs[id].removeAttribute("aria-current");
     body.replaceChildren();
     delete body.dataset.view;
-    view = tab === "plugins" ? pluginsView() : tab === "themes" ? themesView() : aboutView();
+    try {
+      view = tab === "plugins" ? pluginsView() : tab === "themes" ? themesView({ body, check }) : aboutView();
+    } catch (e: any) {
+      console.error("[solstice] page", e);
+      delete body.dataset.view;
+      body.replaceChildren(h("p", { className: "solp-wide solp-error", textContent: `This tab couldn't be shown: ${e?.message ?? e}` }));
+    }
   }
 
   /** A text field saves on blur, and removing a focused field from the page doesn't reliably count as one. */
@@ -116,7 +144,7 @@ export function openPage(tab: Tab = lastTab): Page {
 
   // ---------------------------------------------------------------- Plugins
 
-  function pluginsView(): typeof view {
+  function pluginsView(): View {
     const names = userFiles().filter((n) => !isTheme(n));
     if (!names.length) {
       body.append(
@@ -124,7 +152,7 @@ export function openPage(tab: Tab = lastTab): Page {
           h("p", { textContent: "No plugins installed." }),
           h("p", { className: "solp-sub", textContent: `Put .js files in ${FOLDER}, then quit Spotify from its tray icon and open it again.` }))),
       );
-      return { changed() {}, described() {}, reread() {}, leave() {} };
+      return nothing;
     }
 
     const search = h("input", { type: "search", oninput: () => render() });
@@ -137,11 +165,13 @@ export function openPage(tab: Tab = lastTab): Page {
       render();
       search.focus();
     }));
+    const [folder, folderWhy] = folderButton("plugins");
     const list = h("div", { className: "solp-list solp-scroll" });
     const detail = h("div", { className: "solp-detail solp-scroll", role: "region", "aria-label": "Selected plugin" });
     body.append(
       h("div", { className: "solp-left" },
-        h("div", { className: "solp-find" }, h("label", {}, "Search plugins and actions", search), h("label", {}, "Show", filter), count),
+        h("div", { className: "solp-find" }, h("label", {}, "Search plugins and actions", search), h("label", {}, "Show", filter),
+          h("div", { className: "solp-count" }, count, folder), folderWhy),
         list),
       detail,
     );
@@ -408,67 +438,22 @@ export function openPage(tab: Tab = lastTab): Page {
     return { name, described, changed, reread, leave: unmount };
   }
 
-  // ---------------------------------------------------------------- Themes
-
-  function themesView(): typeof view {
-    const names = userFiles().filter(isTheme);
-    const wide = h("div", { className: "solp-wide solp-scroll" });
-    body.append(wide);
-    if (!names.length) {
-      wide.append(h("div", { className: "solp-empty" },
-        h("p", { textContent: "No themes installed." }),
-        h("p", { className: "solp-sub", textContent: `Put .css files in ${FOLDER}, then quit Spotify from its tray icon and open it again.` })));
-      return { changed() {}, described() {}, reread() {}, leave() {} };
-    }
-    const list = h("ul");
-    wide.append(
-      h("p", { className: "solp-sub", textContent: "Themes switch at once. When several are on, the lower one wins where they disagree." }),
-      list,
-    );
-    const rows = new Map(names.map((name) => {
-      const title = h("strong");
-      const desc = h("p", { className: "solp-sub" });
-      const sw = switchBox(true, name, (on, box) => flip(name, on, box));
-      list.append(h("li", { className: "solp-theme" }, h("div", {}, title, desc, h("p", { className: "solp-sub", textContent: name })), sw));
-      return [name, { title, desc, box: sw.querySelector("input")! }] as const;
-    }));
-    const described = (name: string) => {
-      const row = rows.get(name);
-      if (!row) return;
-      const e = entries.get(name)!;
-      row.title.textContent = e.title;
-      row.box.setAttribute("aria-label", e.title);
-      row.desc.textContent = problems.get(name) ?? describeText(e);
-      row.desc.classList.toggle("solp-error", problems.has(name));
-    };
-    const changed = () => {
-      const off = disabled();
-      for (const [name, row] of rows) {
-        row.box.checked = !off.has(name);
-        described(name);
-      }
-    };
-    changed();
-    names.forEach(load);
-    return { changed, described, reread() {}, leave() {} };
-  }
-
   // ---------------------------------------------------------------- Shortcuts & about
 
-  function aboutView(): typeof view {
+  function aboutView(): View {
     const keys = (pairs: [string, string][]) =>
       h("dl", { className: "solp-keys" }, ...pairs.flatMap(([k, what]) => [h("dt", { textContent: k }), h("dd", { textContent: what })]));
-    const files = userFiles();
-    const themes = files.filter(isTheme).length;
+    const plugins = userFiles().filter((n) => !isTheme(n)).length;
+    const themes = themeList().length;
     const version = h("dd");
-    const about = keys([["Loader", ""], ["Installed", `${files.length - themes} plugins, ${themes} ${themes === 1 ? "theme" : "themes"}`], ["Your files", FOLDER]]);
+    const about = keys([["Loader", ""], ["Installed", `${plugins} plugins, ${themes} ${themes === 1 ? "theme" : "themes"}`], ["Your files", FOLDER]]);
     about.querySelector("dd")!.replaceWith(version);
     body.append(
       h("div", { className: "solp-wide solp-scroll" },
         h("h3", { textContent: "In Spotify" }),
         keys([
           ["Alt+Shift+O", "Open or close this page"],
-          ["Alt+Shift+K", "Command palette: find any action by typing"],
+          ["Alt+Shift+K", "Command palette: find any action by typing, also \"Custom CSS: turn off\""],
           ["Alt+Shift+F5", "Reload Spotify"],
           ["Up, Down, Home, End", "Move through the plugin list"],
           ["Esc", "Close this page"],
@@ -491,6 +476,8 @@ export function openPage(tab: Tab = lastTab): Page {
   // ---------------------------------------------------------------- Page frame
 
   const sizes = new ResizeObserver(() => place());
+  const siblings = new MutationObserver(() => place()); // React can replace what the page covers
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const watched = new Set<Element>();
   /** Fit between Spotify's bars. React can replace them, so they are looked up each time. */
   function place() {
@@ -507,6 +494,8 @@ export function openPage(tab: Tab = lastTab): Page {
     root.style.paddingTop = fits ? "0" : "40px"; // clear of the window's own buttons
     root.style.zIndex = fits ? "" : "9998"; // no bars found: cover the window, still below tooltips and toasts
     cover(fits ? bars as Element[] : null);
+    clearTimeout(retry);
+    if (!fits && page?.el === root) retry = setTimeout(place, 250); // a bar being replaced is gone for a moment
   }
   /** What the page hides must not take keyboard focus: everything beside the two bars, up to where their branches meet. */
   const covered = new Set<Element>();
@@ -517,6 +506,7 @@ export function openPage(tab: Tab = lastTab): Page {
       while (shared && !shared.contains(bars[1])) shared = shared.parentElement;
       if (shared && shared !== document.documentElement && shared !== document.body) {
         hide = [...shared.children].filter((c) => !bars.some((b) => c.contains(b)));
+        siblings.observe(shared, { childList: true });
       }
     } else {
       const main = document.getElementById("main");
@@ -526,15 +516,64 @@ export function openPage(tab: Tab = lastTab): Page {
     for (const el of hide) if (!el.hasAttribute("inert")) el.setAttribute("inert", ""), covered.add(el);
   }
 
+  /** Colors come from the user's CSS. When text can't be read on them, the page falls back to its own. */
+  function legible() {
+    const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    root.classList.remove("solp-plain");
+    const back = luminance(getComputedStyle(root.querySelector(".solp-panel")!).backgroundColor);
+    const sub = tabs.about.hasAttribute("aria-current") ? tabs.plugins : tabs.about;
+    const readable = contrast(back, luminance(getComputedStyle(root).color)) >= 4.5 && contrast(back, luminance(getComputedStyle(sub).color)) >= 3;
+    root.classList.toggle("solp-plain", !readable);
+    root.style.colorScheme = readable && back > 0.18 ? "light" : "dark"; // for what the browser draws: time picker, arrows
+  }
+
+  const seen = () => {
+    const r = root.getBoundingClientRect();
+    return (root as any).checkVisibility({ opacityProperty: true, visibilityProperty: true }) && r.width > 200 && r.height > 100 &&
+      r.left < innerWidth - 100 && r.right > 100 && r.top < innerHeight - 50 && r.bottom > 50;
+  };
+  /** After styles changed. CSS that hides the page would leave no way to undo it, so the one that does is switched off. */
+  function check() {
+    if (page?.el !== root) return;
+    if (!seen()) {
+      const focus = document.activeElement as HTMLElement | null;
+      const off = disabled();
+      const suspects: [string, (on: boolean) => void][] = customCssOn() ? [["Custom CSS", setCustomCssOn]] : [];
+      for (const t of themeList().reverse()) if (!off.has(t.name)) suspects.push([t.name, (on) => setEnabled(t.name, on)]);
+      for (const [name, set] of suspects) {
+        try {
+          set(false);
+          if (!seen()) {
+            set(true);
+            continue;
+          }
+        } catch (e) {
+          console.error("[solstice] switching off", name, e); // storage full; Custom CSS is off all the same
+          if (!seen()) continue;
+        }
+        toast(`${name} hid this page, so it was switched off. Its text is still there.`, 8000);
+        break;
+      }
+      if (focus && root.contains(focus)) focus.focus();
+    }
+    legible();
+  }
+
   let queued = false;
   const onAnyChange = () => {
     if (queued) return; // dozens of plugins register at startup
     queued = true;
     queueMicrotask(() => {
       queued = false;
-      if (!page) return;
+      if (page?.el !== root) return;
       renderReload();
-      view.changed();
+      follow();
+      try {
+        view.changed();
+      } catch (e) {
+        console.error("[solstice] page", e);
+      }
+      check();
     });
   };
   const listen = (target: EventTarget, type: string, fn: (e: any) => void, capture = false) => {
@@ -543,19 +582,23 @@ export function openPage(tab: Tab = lastTab): Page {
   };
 
   root.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.isComposing) return;
-    e.preventDefault();
     const field = e.target as HTMLInputElement;
+    // In the code editor Esc closes its own popups, and lets the next Tab out.
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || field.closest(".solp-code")) return;
+    e.preventDefault();
     if (field.type === "search" && field.value) {
       field.value = "";
       field.dispatchEvent(new Event("input"));
     } else close();
   });
-  // Spotify listens on the document: Space would also toggle playback, letters would run its shortcuts. Alt/Ctrl combinations pass.
+  // Spotify listens on the document: Space would also toggle playback, letters and Ctrl+arrows would run its shortcuts.
+  // From a text only Solstice's own hotkeys pass; from buttons all Ctrl and Alt combinations do.
   for (const type of ["keydown", "keypress", "keyup"]) {
     root.addEventListener(type, (e) => {
       const k = e as KeyboardEvent;
-      if (!k.altKey && !k.ctrlKey && !k.metaKey) k.stopPropagation();
+      const typing = (k.target as Element).closest("input:not([type=checkbox]),select,textarea,.solp-code,[contenteditable]");
+      const ours = k.altKey && k.shiftKey && !k.ctrlKey && ["KeyK", "KeyO", "F5"].includes(k.code);
+      if (typing ? !ours : !k.altKey && !k.ctrlKey && !k.metaKey) k.stopPropagation();
     });
   }
   listen(document, "keydown", (e: KeyboardEvent) => {
@@ -569,15 +612,22 @@ export function openPage(tab: Tab = lastTab): Page {
   const reread = (file: string) => view.reread(file);
   rereads.add(reread);
   undo.push(() => rereads.delete(reread));
-  try {
-    const history = host.platform()?.getHistory?.();
-    const from = history?.location?.pathname;
-    const stop = history?.listen?.(() => {
-      if (history.location?.pathname !== from) close();
-    });
-    if (typeof stop === "function") undo.push(stop);
-  } catch (e) {
-    console.warn("[solstice] can't follow Spotify's navigation", e);
+  let following = false;
+  /** Close when the user goes somewhere. Tried again on changes: Spotify's platform can come up after the page. */
+  function follow() {
+    if (following) return;
+    try {
+      const history = host.platform()?.getHistory?.();
+      if (typeof history?.listen !== "function") return;
+      following = true;
+      const from = history.location?.pathname;
+      const stop = history.listen(() => {
+        if (history.location?.pathname !== from) close();
+      });
+      if (typeof stop === "function") undo.push(stop);
+    } catch (e) {
+      console.warn("[solstice] can't follow Spotify's navigation", e);
+    }
   }
 
   function close() {
@@ -585,9 +635,15 @@ export function openPage(tab: Tab = lastTab): Page {
     const hadFocus = root.contains(document.activeElement);
     commitTyping();
     page = null;
-    view.leave();
+    try {
+      view.leave();
+    } catch (e) {
+      console.error("[solstice] page", e);
+    }
     undo.forEach((fn) => fn());
     sizes.disconnect();
+    siblings.disconnect();
+    clearTimeout(retry);
     for (const el of covered) el.removeAttribute("inert");
     root.remove();
     const button = document.getElementById(NAV_BUTTON);
@@ -600,9 +656,12 @@ export function openPage(tab: Tab = lastTab): Page {
   document.body.append(root);
   page = { el: root, close, show };
   document.getElementById(NAV_BUTTON)?.setAttribute("aria-expanded", "true");
+  document.getElementById("solstice-banner")?.remove(); // it would lie over the reload bar
   place();
   renderReload();
+  follow();
   show(tab);
+  check();
   (root.querySelector<HTMLElement>("input[type=search]") ?? tabs[tab]).focus();
   return page;
 }

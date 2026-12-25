@@ -14,6 +14,18 @@ dialog.sol::backdrop{background:#000b}
   document.head.appendChild(style);
 }
 
+/** 0 (black) to 1 (white) for any CSS color, per WCAG. See-through colors are taken over Spotify's dark background. */
+export function luminance(color: string): number {
+  const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!c) return 0;
+  for (const fill of ["#121212", color]) {
+    c.fillStyle = fill;
+    c.fillRect(0, 0, 1, 1);
+  }
+  const [r, g, b] = [...c.getImageData(0, 0, 1, 1).data].map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 export type Command = { id: string; title: string; run: () => unknown; keywords?: string };
 
 const registry = new Map<string, Command>();
@@ -151,6 +163,7 @@ export function dialog(opts: { title: string; body: Node | string; buttons?: Dia
   document.body.appendChild(d);
   // close() gives focus back by itself. Doing it again in the "close" event, which comes later, would undo a focus move made since.
   d.showModal();
+  if (luminance(getComputedStyle(d).backgroundColor) > 0.18) d.style.colorScheme = "light"; // a light theme
   d.scrollTop = 0; // focusing the button row scrolled a tall dialog to its end
   return { el: d, close };
 }

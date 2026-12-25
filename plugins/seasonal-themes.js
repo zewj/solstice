@@ -43,7 +43,7 @@
       const old = document.getElementById(STYLE_ID);
       const p = PALETTES[mode === "auto" ? byDate() : mode];
       if (!p) return old?.remove();
-      // Updated in place: re-adding it every hour would put it after, and so over, dynamic-accent and theme-editor.
+      // Updated in place: re-adding it every hour would put it after, and so over, dynamic-accent.
       const style = old || document.createElement("style");
       style.id = STYLE_ID;
       style.textContent = `

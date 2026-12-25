@@ -5,9 +5,11 @@
 // a tiny module like `let r=(0,i(62359).u)("PlayerAPI")`. We find those modules by their source text,
 // so nothing depends on minified names or module ids.
 
-import { openPage, type Page, setHost, togglePage } from "./page";
+import { loadCustomCss, setCustomCssOn } from "./custom-css";
+import { openCustomCss, openPage, openPlugin, type Page, setHost, togglePage } from "./page";
 import { mountNavButton } from "./plugins";
 import { loadUserFiles, registerSettings } from "./settings";
+import { refreshThemes } from "./themes";
 import { button, changed, commands, confirmDialog, dialog, injectStyles, openPalette, storage, toast } from "./ui";
 
 type Require = ((id: string | number) => any) & { m: Record<string, Function> };
@@ -19,7 +21,7 @@ declare global {
   }
 }
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 let status = "starting";
 // Token modules are small (a few hundred bytes to ~1 KB); bigger matches are app code we must not instantiate.
 const TOKEN_MODULE_MAX = 20000;
@@ -117,10 +119,10 @@ const api = {
   ui: { toast, dialog, button, confirm: confirmDialog, palette: openPalette },
 
   /**
-   * settings() opens the Solstice page at "Shortcuts & about". settings.register({ fields | render, ... }) adds settings to
+   * settings() opens the Solstice page at "Shortcuts & about", settings("file.js") at that plugin. settings.register({ fields | render, ... }) adds settings to
    * the calling plugin's page: see Section in settings.ts and the README.
    */
-  settings: Object.assign((): Page => openPage("about"), { register: registerSettings }),
+  settings: Object.assign((plugin?: string): Page => (plugin ? openPlugin(plugin) : openPage("about")), { register: registerSettings }),
 
   /** Open the Solstice page at the plugins. Does nothing while a Solstice dialog is open: the page would be stuck behind it. */
   plugins(): Page | undefined {
@@ -305,6 +307,18 @@ try {
 commands.register({ id: "solstice.settings", title: "Solstice: shortcuts & about", keywords: "settings version hotkeys", run: () => api.settings() });
 commands.register({ id: "solstice.plugins", title: "Solstice: plugins", keywords: "settings actions", run: () => api.plugins() });
 commands.register({ id: "solstice.themes", title: "Solstice: themes", run: () => openPage("themes") });
+commands.register({ id: "solstice.custom-css", title: "Custom CSS: edit", keywords: "style theme quickcss", run: () => void openCustomCss() });
+for (const [on, word] of [[false, "off"], [true, "on"]] as const) {
+  commands.register({
+    id: `solstice.custom-css.${word}`,
+    title: `Custom CSS: turn ${word}`,
+    keywords: "style disable broken fix",
+    run() {
+      setCustomCssOn(on);
+      toast(`Custom CSS is ${word}.`);
+    },
+  });
+}
 commands.register({ id: "solstice.reload", title: "Solstice: reload Spotify", run: () => location.reload() });
 // Hotkeys avoid Spotify's own Alt+Shift set (B like, S liked songs, R sidebar, U friends...); free: A E F G I K O T V W X Z, F5.
 // Separate guards: a bad user file or hotkey setup must not take down the API above.
@@ -313,6 +327,12 @@ try {
 } catch (e) {
   console.error("[solstice] user files", e);
 }
+try {
+  loadCustomCss();
+} catch (e) {
+  console.error("[solstice] custom CSS", e);
+}
+if ((window as any).solsticeBridge) void refreshThemes(); // the spa can hold older CSS than the folder
 try {
   mountNavButton();
 } catch (e) {
@@ -351,8 +371,10 @@ function startBridge(bridge: { port: number; token: string }) {
     toggle: () => (p.state()?.isPaused ? p.resume() : p.pause()),
     next: p.next,
     prev: p.previous,
+    "themes-changed": refreshThemes,
   };
   let sent = "";
+  let lost = false; // no answer since the last good poll
   let down = false; // watcher unreachable: don't post on every player update until a poll succeeds
   let posting = false; // one post at a time: parallel ones can arrive out of order and leave an old track on OBS
   const report = () => {
@@ -396,6 +418,8 @@ function startBridge(bridge: { port: number; token: string }) {
         // The watcher holds a poll 25 s; a hung one must not stop the loop for good.
         const r = await fetch(`${base}/events`, { headers, signal: AbortSignal.timeout(35000) });
         if (!r.ok) throw new Error(`bridge answered ${r.status}`);
+        if (lost) void refreshThemes(); // files may have changed while it was away
+        lost = false;
         down = false;
         for (const verb of await r.json()) {
           // Not awaited: a Spotify promise that never settles must not block later commands.
@@ -404,7 +428,7 @@ function startBridge(bridge: { port: number; token: string }) {
             .catch((e) => console.error("[solstice] bridge command", verb, e));
         }
       } catch {
-        down = true;
+        down = lost = true;
         sent = ""; // a restarted watcher has no track yet: post it again once it's back
         await new Promise((r) => setTimeout(r, 5000)); // watcher not running: retry slowly
       }

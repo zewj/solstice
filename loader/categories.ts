@@ -14,7 +14,7 @@ export const CATEGORIES: [group: string, files: string[]][] = [
   ]],
   ["Lyrics", ["lyrics", "romanize", "karaoke", "lyrics-search", "lyrics-sync-tool", "floating-lyrics"]],
   ["Visuals & UI", [
-    "theme-editor", "dynamic-accent", "fullscreen-now-playing", "canvas-toggle", "compact-mode", "custom-fonts", "hide-ui",
+    "dynamic-accent", "fullscreen-now-playing", "canvas-toggle", "compact-mode", "custom-fonts", "hide-ui",
     "sidebar-customizer", "animated-background", "album-art-zoom", "seasonal-themes",
   ]],
   ["Stats & insights", [

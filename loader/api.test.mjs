@@ -60,7 +60,7 @@ const ctx = {
   MutationObserver: class { observe() {} disconnect() {} },
   requestAnimationFrame() {},
   solsticeBridge: { port: 1, token: "t" },
-  fetch: (url, init) => new Promise((resolve, reject) => requests.push({ url, body: init.body, resolve, reject })),
+  fetch: (url, init) => new Promise((resolve, reject) => url.endsWith("/themes") || requests.push({ url, body: init.body, resolve, reject })),
   rspackChunk: { push: ([, , cb]) => cb(Object.assign((id) => (id === "1" ? { X: token } : {}), { m: modules })) },
   document: {
     head: el(), body: { ...el(), children: [] }, addEventListener() {}, createElement: el,

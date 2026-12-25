@@ -2,8 +2,10 @@
 // Accent (--essential-bright-accent) means "on", plus the one primary action. Reasons are in DESIGN.md.
 export const PAGE_CSS = `
 .solp{position:fixed;left:0;right:0;z-index:6;padding:0 8px;background:#000;box-sizing:border-box;container:solp/inline-size;
-  color:var(--text-base,#fff);font-family:inherit;font-size:14px;line-height:1.45;text-align:left;color-scheme:dark;-webkit-app-region:no-drag;outline:0;
+  color:var(--text-base,#fff);font-family:inherit;font-size:14px;line-height:1.45;text-align:left;-webkit-app-region:no-drag;outline:0;
+  visibility:visible;pointer-events:auto;font-weight:400;font-style:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-shadow:none;white-space:normal;
   --sub:var(--text-subdued,#b3b3b3);--edge:var(--essential-subdued,#7c7c7c);--on:var(--essential-bright-accent,#1ed760);--raise:var(--background-elevated-highlight,#2a2a2a)}
+.solp-plain{--text-base:#fff;--text-subdued:#b3b3b3;--essential-subdued:#7c7c7c;--background-base:#121212;--background-highlight:#1f1f1f;--background-elevated-base:#1f1f1f;--background-elevated-highlight:#2a2a2a;--decorative-subdued:#292929;--text-negative:#f3727f}
 .solp *{box-sizing:border-box}
 .solp [hidden]{display:none!important}
 .solp h2,.solp h3,.solp h4,.solp h5,.solp p,.solp ul,.solp dl,.solp dd{margin:0;padding:0;list-style:none}
@@ -11,7 +13,7 @@ export const PAGE_CSS = `
 .solp :disabled,.solp [aria-disabled=true]{cursor:not-allowed;opacity:.6}
 .solp-panel{height:100%;display:flex;flex-direction:column;background:var(--background-base,#121212);border-radius:8px;overflow:hidden}
 .solp-sub{color:var(--sub);font-size:13px}
-.solp-error{color:var(--text-negative,#f3727f)}
+.solp-error{color:color-mix(in srgb,var(--text-negative,#f3727f) 75%,var(--text-base,#fff))}
 
 .solp-head{flex:none;display:flex;align-items:center;gap:8px 28px;padding:8px 12px 0 24px;border-bottom:1px solid var(--decorative-subdued,#292929)}
 .solp-head h2{font-family:var(--encore-title-font-stack,inherit);font-size:20px;font-weight:700}
@@ -26,7 +28,14 @@ export const PAGE_CSS = `
 .solp-left{flex:none;width:min(42%,440px);display:flex;flex-direction:column;border-right:1px solid var(--decorative-subdued,#292929)}
 .solp-find{flex:none;display:grid;grid-template-columns:1fr auto;gap:4px 8px;padding:16px 16px 8px 24px}
 .solp-find label{font-size:13px;color:var(--sub);display:grid;gap:4px}
-.solp-find p{grid-column:1/-1}
+.solp-find>p,.solp-count{grid-column:1/-1}
+.solp-count{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.solp-link{min-height:32px;border:0;background:none;color:var(--text-base,#fff);font:inherit;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.solp-link:hover{text-decoration-thickness:2px}
+.solp-link:active{opacity:.7}
+.solp-tools{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:16px 16px 4px 24px}
+.solp-tools p{flex-basis:100%;font-size:13px}
+.solp-tools p:empty,.solp-find p:empty{display:none}
 .solp input:not([type=checkbox],[type=range]),.solp select,.solp textarea{width:100%;min-height:40px;padding:8px 12px;border:1px solid var(--edge);border-radius:4px;
   background:var(--background-elevated-base,#1f1f1f);color:var(--text-base,#fff);font:inherit;font-size:14px}
 .solp select{width:auto}
@@ -80,8 +89,19 @@ export const PAGE_CSS = `
 .solp-wide>*{max-width:760px}
 .solp-wide h3{font-size:16px;font-weight:700;margin:28px 0 8px}
 .solp-wide h3:first-child{margin-top:0}
-.solp-theme{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--decorative-subdued,#292929)}
-.solp-theme strong{font-size:15px}
+.solp-edit{display:flex;flex-direction:column}
+.solp-edit>*{max-width:none;flex:none}
+.solp-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:12px 0 8px}
+.solp-bar .solp-status{overflow-wrap:anywhere}
+.solp-insert{display:flex;align-items:center;gap:8px}
+.solp-edit>.solp-code{flex:1 0 220px;height:0;border:1px solid var(--edge);border-radius:4px;overflow:hidden}
+.solp-code:focus-within{outline:2px solid var(--text-base,#fff);outline-offset:1px}
+.solp .solp-code textarea{height:100%;border:0;resize:none;font:13px/1.55 Consolas,'Cascadia Code',monospace;outline:0}
+.solp .solp-code .cm-textfield:not([type=checkbox]){width:auto;min-height:32px;padding:4px 8px;margin:2px 6px 2px 0;font-size:13px}
+.solp-edit>.solp-error{margin-bottom:8px}
+.solp-edit>.solp-sub:last-child{margin-top:8px}
+.solp-alert{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;padding:10px 12px;border:1px solid var(--edge);border-radius:4px}
+.solp-alert p{flex:1 1 280px;overflow-wrap:anywhere}
 .solp-keys{display:grid;grid-template-columns:max-content 1fr;gap:10px 24px}
 .solp-keys dt{font-weight:600}
 .solp-keys dd{color:var(--sub);user-select:text;overflow-wrap:anywhere}
@@ -92,7 +112,9 @@ export const PAGE_CSS = `
   .solp-head{display:grid;grid-template-columns:1fr auto;padding:8px 12px 0 16px}
   .solp-tabs{grid-column:1/-1;grid-row:2}
   .solp-left{width:100%;border-right:0}
-  .solp-find{padding:12px 16px 4px}
+  .solp-find,.solp-tools{padding:12px 16px 4px}
+  .solp-link{min-height:44px}
+  .solp-back{align-self:flex-start}
   .solp-list{padding:0 8px 16px}
   .solp input:not([type=checkbox],[type=range]),.solp select,.solp .sol-btn{min-height:44px}
   .solp-body[data-view=list] .solp-detail,.solp-body[data-view=detail] .solp-left{display:none}

@@ -1,5 +1,6 @@
-// User files (themes and scripts): loading them, switching them on and off, their startup errors, and the settings
-// sections plugins register for the Solstice page.
+// User files: loading them, switching them on and off, their startup errors, and the settings sections plugins register
+// for the Solstice page. What is special about theme files is in themes.ts.
+import { applyTheme, loadThemes, theme } from "./themes";
 import { callerFile, changed } from "./ui";
 
 declare global {
@@ -22,7 +23,6 @@ export function disabled(): Set<string> {
 }
 
 const started = new Set<string>(); // scripts injected since the last reload
-const sheets = new Map<string, HTMLLinkElement>();
 /** Last problem each file reported: it couldn't be loaded, or threw an error nobody caught. */
 export const problems = new Map<string, string>();
 
@@ -37,19 +37,11 @@ const fileIn = (text: unknown) => /\/solstice-ext\/([\w.-]+)/.exec(String(text ?
 export function loadUserFiles() {
   window.addEventListener("error", (e) => problem(fileIn(e.filename), e.message));
   window.addEventListener("unhandledrejection", (e) => problem(fileIn(e.reason?.stack), String(e.reason?.message ?? e.reason)));
+  loadThemes((name) => problem(name, "The file couldn't be loaded."));
   const off = disabled();
   for (const name of userFiles()) {
     const url = `/solstice-ext/${name}`;
-    if (isTheme(name)) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = url;
-      // A switched-off theme is in place but never fetched, so switching it on later keeps the load order.
-      link.disabled = off.has(name);
-      link.onerror = () => problem(name, "The file couldn't be loaded.");
-      sheets.set(name, link);
-      document.body.appendChild(link); // after Spotify's own CSS (head + lazy chunks), so themes win
-    } else if (!off.has(name)) {
+    if (!isTheme(name) && !off.has(name)) {
       const script = document.createElement("script");
       script.src = url;
       script.async = false;
@@ -60,15 +52,13 @@ export function loadUserFiles() {
   }
 }
 
-/** In effect right now, whatever the switch says. */
-export function isRunning(name: string): boolean {
-  return isTheme(name) ? sheets.get(name)?.disabled === false : started.has(name);
-}
+/** The script is running now, whatever its switch says. */
+export const isRunning = (name: string): boolean => started.has(name);
 
-/** Files whose switch and actual state differ until Spotify reloads. */
+/** Plugins whose switch and actual state differ until Spotify reloads. */
 export function pendingReload(): string[] {
   const off = disabled();
-  return userFiles().filter((n) => isRunning(n) === off.has(n));
+  return userFiles().filter((n) => !isTheme(n) && isRunning(n) === off.has(n));
 }
 
 /** Saves the switch; throws when the storage is full. Themes change at once, scripts on the next reload. */
@@ -76,8 +66,8 @@ export function setEnabled(name: string, on: boolean): void {
   const off = disabled();
   on ? off.delete(name) : off.add(name);
   localStorage.setItem(DISABLED_KEY, JSON.stringify([...off]));
-  const sheet = sheets.get(name);
-  if (sheet) sheet.disabled = !on;
+  const t = theme(name);
+  if (t) applyTheme(t);
   changed();
 }
 

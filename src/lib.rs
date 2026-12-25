@@ -13,6 +13,8 @@ mod themes;
 mod win;
 
 const LOADER: &str = include_str!("../dist/solstice.js");
+/// The CSS editor. The loader fetches it by this name the first time an editor opens (loader/code-box.ts).
+const EDITOR: (&str, &str) = ("solstice-editor.js", include_str!("../dist/solstice-editor.js"));
 const MARKER: &str = "solstice.js";
 const ANCHOR: &str = r#"<script defer="defer" src="/xpui-snapshot.js"></script>"#;
 const TAG: &str = r#"<script defer="defer" src="/solstice.js"></script>"#;
@@ -543,6 +545,8 @@ fn patch(src: &Path, dst: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<Strin
     zout.start_file(MARKER, opts)?;
     zout.write_all(manifest.as_bytes())?;
     zout.write_all(LOADER.as_bytes())?;
+    zout.start_file(EDITOR.0, opts)?;
+    zout.write_all(EDITOR.1.as_bytes())?;
     for (name, bytes) in &user {
         zout.start_file(format!("solstice-ext/{name}"), opts)?;
         zout.write_all(bytes)?;
@@ -922,7 +926,7 @@ mod tests {
         let loader = String::from_utf8_lossy(&entries[2].1).into_owned();
         assert!(loader.starts_with("window.solsticeFiles=[\"a.css\",\"b.js\"];\n"), "{loader:.60}");
         let names: Vec<_> = entries.iter().map(|e| e.0.as_str()).collect();
-        assert_eq!(names, ["a.js", "index.html", MARKER, "solstice-ext/a.css", "solstice-ext/b.js"]);
+        assert_eq!(names, ["a.js", "index.html", MARKER, "solstice-editor.js", "solstice-ext/a.css", "solstice-ext/b.js"]);
 
         fs::write(ext.join("bad name.js"), "").unwrap();
         assert_eq!(apply_with(&spa, &ext, BR).unwrap(), ["bad name.js"], "unsafe names are skipped, not fatal");
