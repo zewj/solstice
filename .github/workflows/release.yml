@@ -31,9 +31,11 @@ jobs:
         shell: pwsh
         run: Compress-Archive out\* solstice-windows.zip
       - name: Test the installer (Windows PowerShell)
+        timeout-minutes: 3
         shell: powershell
         run: .\tools\test-install.ps1 -Zip solstice-windows.zip
       - name: Test the installer (PowerShell 7)
+        timeout-minutes: 3
         shell: pwsh
         run: .\tools\test-install.ps1 -Zip solstice-windows.zip
       - name: Publish
@@ -51,5 +53,6 @@ jobs:
           Then quit Spotify from the icon next to the clock and open it again. More help is in the [README](https://github.com/zewj/solstice#readme)."
       - name: Test the published command
         if: startsWith(github.ref, 'refs/tags/v')
+        timeout-minutes: 3
         shell: powershell
         run: .\tools\test-install.ps1

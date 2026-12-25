@@ -140,6 +140,15 @@ pub fn pids_of(exe: &str) -> Vec<u32> {
     out
 }
 
+/// Windows hands every inheritable handle to a child, even one started with null output. The watcher would then hold our
+/// output pipe open, and whatever reads it (a script capturing `solstice install`) would wait until the watcher ends.
+pub fn keep_output_private() {
+    use std::os::windows::io::AsRawHandle;
+    for h in [std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        unsafe { windows_sys::Win32::Foundation::SetHandleInformation(h as _, windows_sys::Win32::Foundation::HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// A COM object, released on drop. windows-sys has no COM interfaces, so methods are called by their place in the vtable.
 struct Com(*mut c_void);
 

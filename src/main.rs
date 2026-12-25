@@ -175,6 +175,7 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
     if let Some(p) = &watched {
         cmd.arg("--spa").arg(p);
     }
+    solstice::win::keep_output_private();
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     if let Some(warning) = startup_warning() {
         println!("{warning}");
