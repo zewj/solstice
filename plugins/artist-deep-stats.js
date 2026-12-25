@@ -5,18 +5,40 @@
   await solstice.ready;
 
   const SUBDUED = "color:var(--text-subdued,#b3b3b3)";
-  const loadPlays = () => {
-    const p = solstice.storage("history").get("plays", []);
-    return Array.isArray(p) ? p : [];
-  };
+  // Every recorded play, oldest first. history.js keeps them in IndexedDB; new ones wait in localStorage until they're there.
+  // history.js can be switched off, so each plugin that reads plays has this same function (history.test.mjs compares them).
+  async function loadPlays() {
+    const store = solstice.storage("history");
+    // Read before IndexedDB: a play leaves localStorage only once it's in there, so none is missed in between.
+    const saved = store.get("plays", []);
+    const waiting = Array.isArray(saved) ? saved.filter(Boolean) : [];
+    let moved = [];
+    try {
+      const done = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const open = indexedDB.open("solstice-history", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("plays");
+      const db = await done(open);
+      try {
+        moved = (await done(db.transaction("plays").objectStore("plays").getAll())).flat();
+      } finally {
+        db.close();
+      }
+    } catch (raw) {
+      // Once plays have moved, the few in localStorage must not pass for the whole history.
+      if (store.get("moved", false) === true) throw Object.assign(new Error("couldn't read the play history"), { what: "read the play history", raw });
+    }
+    const id = (p) => `${p.ts}|${p.uri}`;
+    const ids = new Set(waiting.map(id));
+    return (ids.size ? moved.filter((p) => !ids.has(id(p))).concat(waiting) : moved).sort((a, b) => a.ts - b.ts);
+  }
   const el = (tag, css = "", text = "") => Object.assign(document.createElement(tag), { textContent: text, style: css });
   const date = (ts) => new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
-  function show() {
+  async function show() {
     const item = solstice.player.state()?.item;
     const artist = item?.type !== "ad" && item?.artists?.[0];
     if (!artist) return solstice.ui.toast("Artist stats: nothing playing");
-    const mine = loadPlays().filter((p) => (artist.uri ? p.artistUris?.includes(artist.uri) : p.artists?.includes(artist.name)));
+    const mine = (await loadPlays()).filter((p) => (artist.uri ? p.artistUris?.includes(artist.uri) : p.artists?.includes(artist.name)));
     const body = el("div");
     if (!mine.length) {
       body.append(el("p", "margin:0;" + SUBDUED, `No plays of ${artist.name} in your history yet. The track playing now is added when it ends.`));

@@ -41,7 +41,8 @@ field.set(false);
 assert.equal(field.get(), false);
 assert.equal(stored["play-counts"].badge, false, "same key and format");
 field.set(true);
-assert.equal(shown.textContent, "1 play", "badge appears at once");
+await new Promise((r) => setImmediate(r)); // the first badge reads the history
+assert.equal(shown.textContent, "1 play");
 field.set(false);
 assert.equal(shown, null, "badge goes at once");
 

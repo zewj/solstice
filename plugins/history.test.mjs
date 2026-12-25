@@ -1,5 +1,6 @@
-// node plugins/history.test.mjs: runs history.js against a fake solstice with a fake clock.
-import { readFileSync } from "node:fs";
+// node plugins/history.test.mjs: runs history.js against a fake solstice with a fake clock, without IndexedDB, so it also
+// covers the localStorage fallback. history-idb.test.mjs covers the move to a real IndexedDB.
+import { readFileSync, readdirSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 
@@ -34,6 +35,7 @@ const ctx = {
     storage: (ns) => ({
       get: (k, d) => (gets++, mem.has(`${ns}.${k}`) ? JSON.parse(mem.get(`${ns}.${k}`)) : d),
       set: (k, v) => mem.set(`${ns}.${k}`, JSON.stringify(v)),
+      remove: (k) => mem.delete(`${ns}.${k}`),
     }),
     commands: { register: (c) => (cmds[c.id] = c) },
     ui: { toast: () => {}, dialog: (d) => (dialog = d) },
@@ -117,14 +119,14 @@ assert.equal(5 + 20 - ev.removed.length, JSON.parse(mem.get("history.plays")).le
 
 // Clear, then a later flush must not bring the cleared plays back.
 mem.set = realSet;
-cmds["history.clear"].run();
-dialog.buttons[1].onClick(() => {});
+await cmds["history.clear"].run();
+assert.match(dialog.body, /deletes all \d+ recorded plays/);
+await dialog.buttons[1].onClick(() => {});
 assert.equal(plays().length, 0);
 at(0, { item: track(200), isPaused: false });
 at(31_000, { item: null, isPaused: true });
 tick();
 assert.deepEqual(plays().map((x) => x.uri), ["spotify:track:200"], "only the new play after a clear");
-assert.equal(gets, 1, "storage parsed once, at startup");
 
 // Repeat-one: Spotify reports the same track with a fresh position, and onChange stays silent.
 const st = (n, position, isPaused = false) => (live = { item: track(n), isPaused, positionAsOfTimestamp: position, timestamp: now, speed: 1 });
@@ -174,5 +176,16 @@ mem.clear();
 vm.runInNewContext(readFileSync(new URL("./history.js", import.meta.url), "utf8"), { ...ctx, console: quiet, localStorage });
 await new Promise((r) => setImmediate(r));
 assert.equal(ls.get("solstice.history.plays-corrupt"), '[{"uri":"spotify:tr');
+
+// Every reader carries its own copy of loadPlays (history.js may be off): they must stay the same.
+const copies = new Map();
+for (const f of readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".js"))) {
+  const src = readFileSync(new URL(f, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  assert.ok(!/storage\("history"\)\.get\("plays"/.test(src), `${f} reads only localStorage`);
+  const fn = /^  async function loadPlays\(\) \{\n[\s\S]*?^  \}\n/m.exec(src)?.[0];
+  if (fn) copies.set(f, fn);
+}
+assert.equal(copies.size, 13);
+for (const [f, fn] of copies) assert.equal(fn, copies.get("history.js"), `loadPlays in ${f} differs from history.js`);
 
 console.log("history.test: ok");

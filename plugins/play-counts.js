@@ -9,8 +9,36 @@
 
   const prefs = solstice.storage("play-counts");
   // Counts per track, artist and album uri: built from the stored history on first use, then kept
-  // current from history.js's "solstice:history" events instead of re-parsing ~1.6 MB per track change.
+  // current from history.js's "solstice:history" events instead of re-reading everything per track change.
   let idx = null;
+  let building = null;
+  let events = 0;
+  // Every recorded play, oldest first. history.js keeps them in IndexedDB; new ones wait in localStorage until they're there.
+  // history.js can be switched off, so each plugin that reads plays has this same function (history.test.mjs compares them).
+  async function loadPlays() {
+    const store = solstice.storage("history");
+    // Read before IndexedDB: a play leaves localStorage only once it's in there, so none is missed in between.
+    const saved = store.get("plays", []);
+    const waiting = Array.isArray(saved) ? saved.filter(Boolean) : [];
+    let moved = [];
+    try {
+      const done = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const open = indexedDB.open("solstice-history", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("plays");
+      const db = await done(open);
+      try {
+        moved = (await done(db.transaction("plays").objectStore("plays").getAll())).flat();
+      } finally {
+        db.close();
+      }
+    } catch (raw) {
+      // Once plays have moved, the few in localStorage must not pass for the whole history.
+      if (store.get("moved", false) === true) throw Object.assign(new Error("couldn't read the play history"), { what: "read the play history", raw });
+    }
+    const id = (p) => `${p.ts}|${p.uri}`;
+    const ids = new Set(waiting.map(id));
+    return (ids.size ? moved.filter((p) => !ids.has(id(p))).concat(waiting) : moved).sort((a, b) => a.ts - b.ts);
+  }
   const bump = (m, k, d) => m.set(k, (m.get(k) || 0) + d);
   function tally(p, d) {
     if (!p) return;
@@ -19,16 +47,22 @@
     bump(idx.album, p.albumUri, d);
   }
   function index() {
-    if (!idx) {
-      const p = solstice.storage("history").get("plays", []);
+    building ??= (async () => {
+      let plays, seen;
+      do {
+        seen = events;
+        plays = await loadPlays();
+      } while (seen !== events); // the history changed meanwhile: this read may or may not have it
       idx = { track: new Map(), artist: new Map(), album: new Map() };
-      for (const x of Array.isArray(p) ? p : []) tally(x, 1);
-    }
-    return idx;
+      for (const p of plays) tally(p, 1);
+    })().finally(() => (building = null));
+    return building;
   }
   window.addEventListener("solstice:history", (e) => {
-    // Not built yet: the first build reads the saved list.
-    if (idx) {
+    events++;
+    // Not built yet: the first build reads the saved plays.
+    if (e.detail?.cleared) idx = null;
+    else if (idx) {
       for (const p of e.detail?.removed || []) tally(p, -1);
       for (const p of e.detail?.added || []) tally(p, 1);
     }
@@ -40,7 +74,7 @@
     if (!item?.uri || item.type === "ad") return null;
     const artistUri = item.artists?.[0]?.uri;
     const albumUri = item.album?.uri;
-    const { track, artist, album } = index();
+    const { track, artist, album } = idx;
     return {
       item,
       track: track.get(item.uri) || 0,
@@ -58,6 +92,7 @@
     try {
       document.getElementById("solstice-play-count")?.remove();
       if (!prefs.get("badge", false)) return;
+      if (!idx) return void index().then(badge, (e) => console.error("[play-counts]", e));
       const c = counts();
       const host = document.querySelector(NOW_PLAYING);
       if (!c || !host) return;
@@ -80,7 +115,8 @@
     id: "play-counts.show",
     title: "Play counts: current track, artist and album",
     keywords: "history how many times",
-    run: () => {
+    run: async () => {
+      while (!idx) await index();
       const c = counts();
       if (!c) return solstice.ui.toast("Play counts: nothing playing");
       const lines = [

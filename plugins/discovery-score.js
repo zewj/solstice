@@ -6,10 +6,32 @@
 
   const RANGES = [["Last 7 days", 7], ["Last 4 weeks", 28], ["Last 6 months", 182], ["All time", 0]];
   const SUBDUED = "color:var(--text-subdued,#b3b3b3)";
-  const loadPlays = () => {
-    const p = solstice.storage("history").get("plays", []);
-    return Array.isArray(p) ? p : [];
-  };
+  // Every recorded play, oldest first. history.js keeps them in IndexedDB; new ones wait in localStorage until they're there.
+  // history.js can be switched off, so each plugin that reads plays has this same function (history.test.mjs compares them).
+  async function loadPlays() {
+    const store = solstice.storage("history");
+    // Read before IndexedDB: a play leaves localStorage only once it's in there, so none is missed in between.
+    const saved = store.get("plays", []);
+    const waiting = Array.isArray(saved) ? saved.filter(Boolean) : [];
+    let moved = [];
+    try {
+      const done = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const open = indexedDB.open("solstice-history", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("plays");
+      const db = await done(open);
+      try {
+        moved = (await done(db.transaction("plays").objectStore("plays").getAll())).flat();
+      } finally {
+        db.close();
+      }
+    } catch (raw) {
+      // Once plays have moved, the few in localStorage must not pass for the whole history.
+      if (store.get("moved", false) === true) throw Object.assign(new Error("couldn't read the play history"), { what: "read the play history", raw });
+    }
+    const id = (p) => `${p.ts}|${p.uri}`;
+    const ids = new Set(waiting.map(id));
+    return (ids.size ? moved.filter((p) => !ids.has(id(p))).concat(waiting) : moved).sort((a, b) => a.ts - b.ts);
+  }
   const el = (tag, css = "", text = "") => Object.assign(document.createElement(tag), { textContent: text, style: css });
   const pct = (n, d) => (d ? Math.round((n / d) * 100) : 0);
 
@@ -17,7 +39,7 @@
     const seenT = new Set();
     const seenA = new Set();
     const r = { plays: 0, newTracks: 0, newArtists: 0 };
-    for (const p of [...all].sort((a, b) => a.ts - b.ts)) {
+    for (const p of all) {
       const freshT = !seenT.has(p.uri);
       seenT.add(p.uri);
       let freshA = false;
@@ -33,7 +55,8 @@
     return r;
   }
 
-  function show() {
+  async function show() {
+    const all = await loadPlays();
     let days = 28;
     const body = el("div");
     const label = el("label", "display:grid;gap:4px;font-size:13px;width:max-content;" + SUBDUED, "Range");
@@ -62,7 +85,6 @@
     };
 
     function render() {
-      const all = loadPlays();
       if (!all.length) {
         out.replaceChildren(el("p", "margin:0;" + SUBDUED, "No history yet. Turn on the History plugin and play some music."));
         return;
@@ -76,7 +98,7 @@
         row("First-ever plays of a track", r.newTracks, r.plays),
         row("Plays of an artist new to you", r.newArtists, r.plays),
         row("Repeats", r.plays - r.newTracks, r.plays),
-        el("p", "margin:0;font-size:13px;" + SUBDUED, `"First-ever" counts from when your history starts, ${new Date(all.reduce((m, p) => Math.min(m, p.ts), Infinity)).toLocaleDateString()}. Anything you played before that looks new.`),
+        el("p", "margin:0;font-size:13px;" + SUBDUED, `"First-ever" counts from when your history starts, ${new Date(all[0].ts).toLocaleDateString()}. Anything you played before that looks new.`),
       );
     }
     render();

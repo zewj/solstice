@@ -232,12 +232,38 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
-  /** uri -> last play time, plus the oldest recorded play, from history.js (storage ns "history", key "plays"). */
-  function localPlays() {
-    const plays = solstice.storage("history").get("plays", []);
+  // Every recorded play, oldest first. history.js keeps them in IndexedDB; new ones wait in localStorage until they're there.
+  // history.js can be switched off, so each plugin that reads plays has this same function (history.test.mjs compares them).
+  async function loadPlays() {
+    const store = solstice.storage("history");
+    // Read before IndexedDB: a play leaves localStorage only once it's in there, so none is missed in between.
+    const saved = store.get("plays", []);
+    const waiting = Array.isArray(saved) ? saved.filter(Boolean) : [];
+    let moved = [];
+    try {
+      const done = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const open = indexedDB.open("solstice-history", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("plays");
+      const db = await done(open);
+      try {
+        moved = (await done(db.transaction("plays").objectStore("plays").getAll())).flat();
+      } finally {
+        db.close();
+      }
+    } catch (raw) {
+      // Once plays have moved, the few in localStorage must not pass for the whole history.
+      if (store.get("moved", false) === true) throw Object.assign(new Error("couldn't read the play history"), { what: "read the play history", raw });
+    }
+    const id = (p) => `${p.ts}|${p.uri}`;
+    const ids = new Set(waiting.map(id));
+    return (ids.size ? moved.filter((p) => !ids.has(id(p))).concat(waiting) : moved).sort((a, b) => a.ts - b.ts);
+  }
+
+  /** uri -> last play time, plus the oldest recorded play, from history.js. */
+  async function localPlays() {
     const last = new Map();
     let oldest = Infinity;
-    for (const p of Array.isArray(plays) ? plays : []) {
+    for (const p of await loadPlays()) {
       if (typeof p?.uri !== "string" || typeof p.ts !== "number") continue;
       last.set(p.uri, Math.max(last.get(p.uri) ?? 0, p.ts));
       oldest = Math.min(oldest, p.ts);
@@ -275,7 +301,7 @@
       const day = cutoff.getDate();
       cutoff.setMonth(cutoff.getMonth() - months);
       if (cutoff.getDate() !== day) cutoff.setDate(0); // Aug 31 - 6 months is the end of February, not March 3
-      const { last, oldest } = localPlays();
+      const { last, oldest } = await localPlays();
       const liked = await readTracks(LIKED);
       // Unknown "liked on" dates are left out: better to miss a song than to archive one liked yesterday.
       const old = liked.filter((t) => t.addedAt && t.addedAt < +cutoff && !((last.get(t.uri) ?? 0) >= +cutoff));

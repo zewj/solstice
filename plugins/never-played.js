@@ -7,14 +7,40 @@
   const toast = (t) => solstice.ui.toast(`${NAME}: ${t}`);
   const PASSES = 5; // Up next is a window that refills after each removal; stop after this many refills
 
+  // Every recorded play, oldest first. history.js keeps them in IndexedDB; new ones wait in localStorage until they're there.
+  // history.js can be switched off, so each plugin that reads plays has this same function (history.test.mjs compares them).
+  async function loadPlays() {
+    const store = solstice.storage("history");
+    // Read before IndexedDB: a play leaves localStorage only once it's in there, so none is missed in between.
+    const saved = store.get("plays", []);
+    const waiting = Array.isArray(saved) ? saved.filter(Boolean) : [];
+    let moved = [];
+    try {
+      const done = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const open = indexedDB.open("solstice-history", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("plays");
+      const db = await done(open);
+      try {
+        moved = (await done(db.transaction("plays").objectStore("plays").getAll())).flat();
+      } finally {
+        db.close();
+      }
+    } catch (raw) {
+      // Once plays have moved, the few in localStorage must not pass for the whole history.
+      if (store.get("moved", false) === true) throw Object.assign(new Error("couldn't read the play history"), { what: "read the play history", raw });
+    }
+    const id = (p) => `${p.ts}|${p.uri}`;
+    const ids = new Set(waiting.map(id));
+    return (ids.size ? moved.filter((p) => !ids.has(id(p))).concat(waiting) : moved).sort((a, b) => a.ts - b.ts);
+  }
+
   solstice.commands.register({
     id: "never-played.clean",
     title: "Never played: remove played tracks from up next",
     keywords: "unplayed fresh queue history filter",
     async run() {
       try {
-        const plays = solstice.storage("history").get("plays", []);
-        const played = new Set(Array.isArray(plays) ? plays.map((p) => p?.uri).filter(Boolean) : []);
+        const played = new Set((await loadPlays()).map((p) => p.uri));
         if (!played.size) return toast("no plays recorded yet (the History plugin records them)");
         const api = solstice.player.api;
         const removed = new Set();
@@ -43,7 +69,7 @@
         toast(removed.size ? `removed ${removed.size} played track${removed.size > 1 ? "s" : ""}` : "nothing played before in Up next");
       } catch (e) {
         console.warn(`[${NAME}]`, e);
-        toast("couldn't clean the queue (Spotify changed?)");
+        toast(e?.what ? `couldn't ${e.what}` : "couldn't clean the queue (Spotify changed?)");
       }
     },
   });

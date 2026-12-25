@@ -44,9 +44,9 @@ await new Promise((r) => setImmediate(r));
 
 const t0 = Date.now() - 3_600_000;
 const play = (uri, artists, artistUris, ms, i, extra) => ({ uri, name: uri, artists, artistUris, album: "Al", albumUri: "al", ts: t0 + i * 1000, ms, ...extra });
-const wrappedAll = () => {
+const wrappedAll = async () => {
   page.kids = [];
-  cmds["wrapped.show"].run();
+  await cmds["wrapped.show"].run();
   dialog.body.kids.at(-1).run(); // All time
   const [stage, nav] = page.kids[0].kids;
   const pages = [text(stage)];
@@ -56,11 +56,11 @@ const wrappedAll = () => {
 };
 
 // Empty history: a message, no crash.
-cmds["wrapped.show"].run();
+await cmds["wrapped.show"].run();
 assert.match(toasts.pop(), /no history yet/);
-cmds["stats.dashboard"].run();
+await cmds["stats.dashboard"].run();
 assert.match(text(dialog.body), /No history yet/);
-cmds["discovery.show"].run();
+await cmds["discovery.show"].run();
 assert.match(text(dialog.body), /No history yet/);
 
 // Totals agree, same-named artists stay apart, a two-artist play counts for both, ties on plays go to more minutes.
@@ -69,26 +69,26 @@ plays = [
   play("t2", ["Same", "B"], ["a2", "b"], 180_000, 1),
   play("t3", ["B"], ["b"], 60_000, 2),
 ];
-cmds["stats.dashboard"].run();
+await cmds["stats.dashboard"].run();
 assert.match(text(dialog.body), /3 plays, 5 min\./);
 const [tracks, artists] = find(dialog.body, "ol").map((ol) => ol.kids.map((li) => li.kids[1].textContent));
 assert.deepEqual([...tracks], ["t2 · Same, B", "t1 · Same", "t3 · B"]);
 assert.deepEqual([...artists], ["B", "Same", "Same"]);
-let slides = wrappedAll();
+let slides = await wrappedAll();
 assert.match(slides[0], /\|5\|minutes listened, across 3 plays/);
 assert.match(slides[1], /B\| · 4 min\|Same\| · 3 min\|Same\| · 1 min/);
 item = { uri: "t2", artists: [{ name: "Same", uri: "a2" }] };
-cmds["artist-stats.show"].run();
+await cmds["artist-stats.show"].run();
 assert.match(text(dialog.body), /Plays\|1\|Minutes listened\|3\|/);
 
 // Artists without a URI are told apart by name when deciding what's new.
 plays = [play("l1", ["X"], [null], 60_000, 0), play("l2", ["Y"], [null], 60_000, 1), play("l3", ["Y"], [""], 60_000, 2)];
-cmds["discovery.show"].run();
+await cmds["discovery.show"].run();
 assert.match(text(dialog.body), /artist new to you\|67%\|.*2 of 3 plays/);
 
 // Plays without artists: no blank artist slide, no dangling separators.
 plays = [play("e1", [], [], 60_000, 0), play("e1", [], [], 60_000, 1)];
-slides = wrappedAll();
+slides = await wrappedAll();
 assert.ok(!slides.some((s) => s.includes("top artists")));
 assert.match(slides[1], /top tracks\|e1\| · 2 min$/);
 assert.match(slides.at(-1), /On repeat\|e1\|2 times on/);
