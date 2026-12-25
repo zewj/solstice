@@ -9,6 +9,7 @@ const listeners = {};
 const mem = new Map();
 const cmds = {};
 let onChange;
+let live = null; // what player.state() returns; null while a scenario only uses onChange
 let gets = 0;
 const events = [];
 let dialog;
@@ -29,7 +30,7 @@ const ctx = {
   },
   solstice: {
     ready: Promise.resolve(),
-    player: { onChange: (fn) => (onChange = fn) },
+    player: { onChange: (fn) => (onChange = fn), state: () => live },
     storage: (ns) => ({
       get: (k, d) => (gets++, mem.has(`${ns}.${k}`) ? JSON.parse(mem.get(`${ns}.${k}`)) : d),
       set: (k, v) => mem.set(`${ns}.${k}`, JSON.stringify(v)),
@@ -124,5 +125,54 @@ at(31_000, { item: null, isPaused: true });
 tick();
 assert.deepEqual(plays().map((x) => x.uri), ["spotify:track:200"], "only the new play after a clear");
 assert.equal(gets, 1, "storage parsed once, at startup");
+
+// Repeat-one: Spotify reports the same track with a fresh position, and onChange stays silent.
+const st = (n, position, isPaused = false) => (live = { item: track(n), isPaused, positionAsOfTimestamp: position, timestamp: now, speed: 1 });
+const poll = (ms, n, position) => {
+  now += ms;
+  if (position != null) st(n, position);
+  tick();
+};
+const saved = (n) => plays().filter((x) => x.uri === `spotify:track:${n}`);
+onChange(st(300, 0));
+const began = now;
+for (let i = 0; i < 6; i++) poll(30_000); // 180 s in
+poll(30_000, 300, 10_000); // wrapped 10 s ago
+assert.deepEqual(saved(300).map((x) => [x.ts, x.ms]), [[began, 200_000]], "first time through saved while it repeats");
+for (let i = 0; i < 5; i++) poll(30_000); // 160 s in
+poll(30_000, 300, 2_000); // wrapped at 188 s: 12 s crossfade
+poll(30_000);
+assert.equal(saved(300).length, 2, "second time through, with crossfade");
+onChange(st(301, 0)); // 32 s of the third
+tick();
+assert.deepEqual(saved(300).map((x) => x.ms), [200_000, 188_000, 32_000]);
+assert.equal(saved(300)[1].ts, began + 200_000, "a repeat starts when the last one ended");
+
+// Seeking back isn't a repeat, wherever it lands.
+for (let i = 0; i < 4; i++) poll(30_000); // 120 s in
+poll(30_000, 301, 0);
+poll(30_000);
+poll(30_000, 301, 170_000); // and forward
+onChange(st(302, 0, true));
+tick();
+assert.deepEqual(saved(301).map((x) => x.ms), [200_000], "one play, capped at the track");
+
+// Left paused overnight before it counted: the play belongs to the morning.
+now += 9 * 3600_000;
+const morning = now;
+onChange(st(302, 0));
+now += 40_000;
+onChange(st(303, 0));
+tick();
+assert.deepEqual(saved(302).map((x) => [x.ts, x.ms]), [[morning, 40_000]]);
+
+// An unreadable log is set aside before the first flush can overwrite it.
+const ls = new Map([["solstice.history.plays", '[{"uri":"spotify:tr']]);
+const quiet = { ...console, error: () => {} };
+const localStorage = { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) };
+mem.clear();
+vm.runInNewContext(readFileSync(new URL("./history.js", import.meta.url), "utf8"), { ...ctx, console: quiet, localStorage });
+await new Promise((r) => setImmediate(r));
+assert.equal(ls.get("solstice.history.plays-corrupt"), '[{"uri":"spotify:tr');
 
 console.log("history.test: ok");

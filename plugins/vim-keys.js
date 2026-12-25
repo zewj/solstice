@@ -1,6 +1,6 @@
 // Vim keys: j/k move through track rows, Enter plays, g g / G jump to first / last, / focuses search.
 //   "Vim keys: turn on / off"   (off by default, because it takes over bare letter keys)
-// Keys are ignored while you type in a text field or a dialog is open.
+// Keys are ignored while you type in a text field or a dialog or menu is open.
 (async () => {
   await solstice.ready;
 
@@ -38,7 +38,9 @@
 
   function play() {
     const row = document.querySelector("[data-solstice-vim]");
-    if (!row || !row.contains(document.activeElement)) return false;
+    const active = document.activeElement;
+    // Enter on a link or button inside the row (artist, like, ...) belongs to that control.
+    if (!row || !row.contains(active) || active.closest('a,button,input,[role="button"]')) return false;
     const btn = row.querySelector('button[aria-label^="Play"]');
     if (btn) btn.click();
     // Events bubble up only, so fire on a cell in case Spotify listens below the row.
@@ -58,20 +60,33 @@
 
   const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
+  // Spotify's own dialogs and menus aren't <dialog> elements.
+  const busy = (t) =>
+    typing(t) || t?.closest?.('[role="dialog"],[role="menu"],[role="listbox"]') || document.querySelector('dialog[open],[aria-modal="true"]');
+
+  // Cyrillic, Greek, Hebrew... layouts have no j/k/g: use the key's position there.
+  function keyOf(e) {
+    const pos = /^[^\x00-\x7f]$/.test(e.key) && /^Key([GJK])$/.exec(e.code);
+    return pos ? (e.shiftKey ? pos[1] : pos[1].toLowerCase()) : e.key;
+  }
+
   document.addEventListener(
     "keydown",
     (e) => {
       try {
-        if (!on || e.ctrlKey || e.altKey || e.metaKey || typing(e.target) || document.querySelector("dialog[open]")) return;
+        const prevG = lastG;
+        lastG = 0; // any key in between breaks up "g g"
+        if (!on || e.ctrlKey || e.altKey || e.metaKey || busy(e.target)) return;
+        const key = keyOf(e);
         let handled = true;
-        if (e.key === "j") move(1);
-        else if (e.key === "k") move(-1);
-        else if (e.key === "G") move(Infinity);
-        else if (e.key === "g") {
-          if (Date.now() - lastG < 600) move(-Infinity), (lastG = 0);
+        if (key === "j") move(1);
+        else if (key === "k") move(-1);
+        else if (key === "G") move(Infinity);
+        else if (key === "g") {
+          if (Date.now() - prevG < 600) move(-Infinity);
           else lastG = Date.now();
-        } else if (e.key === "/") focusSearch();
-        else if (e.key === "Enter") handled = play();
+        } else if (key === "/") focusSearch();
+        else if (key === "Enter") handled = !e.repeat && play(); // a held Enter would restart the track over and over
         else handled = false;
         if (handled) {
           e.preventDefault();

@@ -60,22 +60,31 @@
       saved = { ...own, ...saved };
       store.set("saved", saved);
     }
+    const applied = store.get("applied", {});
+    const changed = async (k) => k in applied && (await p[k].getValue()) !== applied[k];
     if (rule) {
+      // A setting you changed while the last rule was on is your own value now.
+      for (const k of KEYS) if (await changed(k)) saved[k] = await p[k].getValue();
+      store.set("saved", saved);
+      // Stopped halfway, some keys would differ from "applied" and pass for your own changes, so forget it first.
+      store.remove("applied");
       // Apply over your own values, so switching from a gapless rule to a crossfade rule un-forces gapless and Automix.
       const want = { ...saved, ...override(rule) };
       for (const k of KEYS) await p[k].setValue(want[k]);
       store.set("applied", want);
     } else {
       // Put back only what still holds the rule's value: a setting you changed meanwhile is yours to keep.
-      const applied = store.get("applied", {});
-      for (const k of KEYS) if (!(k in applied) || (await p[k].getValue()) === applied[k]) await p[k].setValue(saved[k]);
+      for (const k of KEYS) if (!(await changed(k))) await p[k].setValue(saved[k]);
       store.remove("saved");
       store.remove("applied");
     }
   }
 
   let chain = Promise.resolve();
-  const sync = () => (chain = chain.then(step).catch((e) => console.warn(`[${NAME}]`, e)));
+  const sync = () => (chain = chain.then(step).catch((e) => {
+    last = null; // try again on the next track
+    console.warn(`[${NAME}]`, e);
+  }));
   let last = null;
   solstice.player.onChange((s) => {
     const key = `${ctxOf(s)}|${JSON.stringify(ruleFor(s))}`;

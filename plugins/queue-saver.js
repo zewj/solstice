@@ -76,11 +76,15 @@
               .then(() => toast(`queued "${name}"`))
               .catch((e) => toast(`restore failed: ${e?.message ?? e}`));
           }),
-          solstice.ui.button("Delete", false, () => {
+          solstice.ui.button("Delete", false, async () => {
+            if (!(await solstice.ui.confirm("Delete saved queue?", `"${name}" will be removed.`, "Delete"))) return;
             const all = store.get("queues", {});
             delete all[name];
             store.set("queues", all);
+            const next = row.nextElementSibling ?? row.previousElementSibling;
             row.remove();
+            if (next) next.querySelector("button").focus();
+            else close();
           }),
         );
         row.style.cssText = "display:flex;gap:8px;align-items:center";

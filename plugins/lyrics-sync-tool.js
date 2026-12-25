@@ -17,17 +17,22 @@
     return `${String(Math.floor(cs / 6000)).padStart(2, "0")}:${String(Math.floor(cs / 100) % 60).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}`;
   };
 
+  const split = (s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const drafts = new Map(); // uri -> { text, times } of a dialog closed without saving
+
   function open() {
     const item = solstice.player.state()?.item;
     if (!item?.uri) return toast("play the song you want to time first");
     const uri = item.uri;
     const artists = (item.artists || []).map((a) => a.name).join(", ");
     const existing = store.get(`custom:${uri}`, null);
+    const draft = drafts.get(uri);
+    let base = existing?.plain || "";
 
     const body = el("div");
     const intro = el("p", { textContent: `${item.name} - ${artists}` }, "margin:0 0 12px;color:var(--text-subdued,#b3b3b3)");
     const label = el("label", { textContent: "Lyrics, one line per row" }, "display:grid;gap:6px;font-weight:600");
-    const text = el("textarea", { rows: 12, value: existing?.plain || "" },
+    const text = el("textarea", { rows: 12, value: draft?.text ?? base },
       "width:100%;box-sizing:border-box;padding:8px 10px;border-radius:4px;border:1px solid var(--essential-subdued,#7c7c7c);background:var(--background-base,#121212);color:var(--text-base,#fff);font:inherit;resize:vertical");
     label.appendChild(text);
     const help = el("p", { textContent: "Blank rows are skipped. Start the song, then press Stamp (or Space) as each line begins." },
@@ -39,16 +44,21 @@
     const controls = el("div", {}, "display:flex;gap:8px;flex-wrap:wrap;margin-top:12px");
     body.append(intro, label, help, controls, status, list);
 
-    let lines = [];
-    let times = [];
+    let lines = split(text.value);
+    let times = draft?.times ?? [];
 
     const draw = () => {
       const prev = lines;
-      lines = text.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      // Times belong to line positions: from the first changed line on, they no longer fit.
+      lines = split(text.value);
       let same = 0;
-      while (same < times.length && lines[same] === prev[same]) same++;
-      times = times.slice(0, same);
+      while (same < Math.min(prev.length, lines.length) && lines[same] === prev[same]) same++;
+      let tail = 0;
+      while (tail < Math.min(prev.length, lines.length) - same && lines.at(-1 - tail) === prev.at(-1 - tail)) tail++;
+      const removed = prev.length - same - tail;
+      const added = lines.length - same - tail;
+      // Deleted lines take their times with them and a reworded line keeps its own; after any other change the later times no longer fit.
+      if (!added || (added === 1 && removed === 1)) times.splice(same, removed - added);
+      else times = times.slice(0, same);
       list.replaceChildren(
         ...lines.map((l, i) => {
           const li = el("li", {}, `display:flex;gap:12px;padding:2px 0;color:${i === times.length ? "var(--text-base,#fff)" : "var(--text-subdued,#b3b3b3)"}`);
@@ -74,8 +84,9 @@
     };
     const synced = () => lines.slice(0, times.length).map((t, i) => ({ ms: times[i], text: t }));
 
+    const stampButton = solstice.ui.button("Stamp line", true, doStamp);
     controls.append(
-      solstice.ui.button("Stamp line", true, doStamp),
+      stampButton,
       solstice.ui.button("Undo", false, () => {
         times.pop();
         draw();
@@ -91,7 +102,8 @@
     const onKey = (e) => {
       if (e.key !== " " || !dlg.el.contains(e.target)) return;
       // Space in the text box or on a button does its usual thing (a space, a click), just not play/pause.
-      if (e.target.matches?.("button, input, textarea")) return e.stopPropagation();
+      // The Stamp button is the exception: its click comes on key release, too late for the timing.
+      if (e.target !== stampButton && e.target.matches?.("button, input, textarea")) return e.stopPropagation();
       e.preventDefault();
       e.stopPropagation();
       if (e.type === "keydown" && !e.repeat) doStamp();
@@ -99,6 +111,7 @@
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKey, true);
 
+    let saved = false;
     const dlg = solstice.ui.dialog({
       title: "Time your own lyrics",
       body,
@@ -129,6 +142,7 @@
               console.warn("[lyrics-sync-tool]", e);
               return toast("couldn't save: browser storage is full");
             }
+            saved = true;
             toast(`saved ${times.length} timed line${times.length > 1 ? "s" : ""}; Lyrics and Karaoke now use them`);
             close();
           },
@@ -136,7 +150,14 @@
         { label: "Close" },
       ],
     });
+    dlg.el.tabIndex = -1; // a click on empty space keeps focus in the dialog, so Space still stamps
+    stampButton.focus();
     dlg.el.addEventListener("close", () => {
+      if (saved || (!times.length && text.value === base)) drafts.delete(uri);
+      else {
+        drafts.set(uri, { text: text.value, times });
+        toast("not saved; open it again on this track to continue (kept until Spotify restarts)");
+      }
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
     });
@@ -146,7 +167,7 @@
       window.solsticeLyrics.get(item).then((r) => {
         const words = r?.plain || r?.synced?.map((l) => l.text).join("\n");
         if (words && !text.value) {
-          text.value = words;
+          text.value = base = words;
           draw();
         }
       }, (e) => console.warn("[lyrics-sync-tool]", e));

@@ -10,7 +10,19 @@
     "play, delete playlists, and send data anywhere. Only save code you wrote or fully understand.";
   let snippets = store.get("snippets", []); // [{ id, name, kind: "js" | "css", code, auto }]
 
-  const save = () => store.set("snippets", snippets);
+  /** Stores first, so a full localStorage never leaves the list and the saved copy different. */
+  function save(next) {
+    try {
+      store.set("snippets", next);
+    } catch (e) {
+      console.error("[snippet-runner]", e);
+      solstice.ui.toast(`Snippets couldn't be saved: ${e?.message ?? e}`, 6000);
+      return false;
+    }
+    snippets = next;
+    applyCss();
+    return true;
+  }
   const find = (id) => snippets.find((s) => s.id === id);
 
   function run(s) {
@@ -42,8 +54,12 @@
         id: `snippet-runner.run.${s.id}`,
         title: `Snippet runner: run ${s.name}`,
         keywords: "snippet script js",
-        // There is no unregister, so a deleted snippet's command stays until restart.
-        run: () => (find(s.id) ? run(find(s.id)) : solstice.ui.toast(`Snippet "${s.name}" was deleted`)),
+        // There is no unregister, so the command of a snippet that was deleted or turned into CSS stays until restart.
+        run: () => {
+          const now = find(s.id);
+          if (now?.kind === "js") run(now);
+          else solstice.ui.toast(now ? `Snippet "${now.name}" is CSS now` : `Snippet "${s.name}" was deleted`);
+        },
       });
     }
   }
@@ -93,9 +109,7 @@
         box.checked = !!s.auto;
         box.style.cssText = "margin:0 6px 0 0;cursor:pointer";
         box.onchange = () => {
-          s.auto = box.checked;
-          save();
-          applyCss();
+          if (!save(snippets.map((x) => (x.id === s.id ? { ...x, auto: box.checked } : x)))) box.checked = !box.checked;
         };
         auto.append(box, s.kind === "js" ? "Run at startup" : "Applied");
         li.append(name, auto);
@@ -117,11 +131,13 @@
                   primary: true,
                   onClick: (close) => {
                     close();
-                    snippets = snippets.filter((x) => x !== s);
-                    if (editing === s) editing = null;
-                    save();
-                    applyCss();
+                    if (!save(snippets.filter((x) => x.id !== s.id))) return;
+                    const wasEditing = editing?.id === s.id;
+                    if (wasEditing) editing = null;
+                    const fields = ["name", "kind", "code"].map((k) => `#solstice-snip-${k}`);
+                    const draft = fields.map((f) => body.querySelector(f).value);
                     render();
+                    if (!wasEditing) fields.forEach((f, i) => (body.querySelector(f).value = draft[i])); // unsaved work on another snippet
                     body.querySelector("#solstice-snip-name").focus(); // the Delete button that had focus is gone
                   },
                 },
@@ -150,11 +166,13 @@
             return;
           }
           const data = { name, kind: $("#solstice-snip-kind").value, code };
-          if (editing) Object.assign(editing, data);
-          else snippets.push({ id: Date.now().toString(36), auto: false, ...data });
+          // A new type starts switched off: an applied stylesheet must not become code that runs at startup.
+          const edit = (x) => ({ ...x, ...data, auto: x.kind === data.kind && x.auto });
+          const next = editing
+            ? snippets.map((x) => (x.id === editing.id ? edit(x) : x))
+            : [...snippets, { id: Date.now().toString(36), auto: false, ...data }];
+          if (!save(next)) return; // the form keeps the text
           editing = null;
-          save();
-          applyCss();
           register();
           render();
           solstice.ui.toast(`Saved snippet "${name}"`);
@@ -169,5 +187,20 @@
 
   applyCss();
   register();
-  for (const s of snippets) if (s.kind === "js" && s.auto) run(s);
+
+  // A startup snippet that hangs or reloads Spotify would lock you out of this dialog, so sit out one start
+  // after three in a row that didn't last 10 s.
+  const startup = snippets.filter((s) => s.kind === "js" && s.auto);
+  if (startup.length) {
+    const unsettled = store.get("unsettledStarts", 0);
+    const skip = unsettled >= 3;
+    try {
+      store.set("unsettledStarts", skip ? 0 : unsettled + 1);
+      if (!skip) setTimeout(() => store.remove("unsettledStarts"), 10000);
+    } catch (e) {
+      console.error("[snippet-runner]", e);
+    }
+    if (skip) solstice.ui.toast("Startup snippets skipped: Spotify closed or reloaded right after the last 3 starts. Check them in Snippet runner.", 10000);
+    else for (const s of startup) run(s);
+  }
 })();

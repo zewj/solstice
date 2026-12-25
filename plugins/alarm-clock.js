@@ -87,7 +87,11 @@
   }
 
   function stop() {
-    if (!ringing) return solstice.ui.toast("No alarm is ringing");
+    if (!ringing) {
+      const snoozed = store.get("snoozeUntil", 0);
+      store.remove("snoozeUntil");
+      return solstice.ui.toast(snoozed ? "Snooze cancelled" : "No alarm is ringing");
+    }
     ringing = false;
     endRamp();
     store.remove("snoozeUntil");
@@ -103,10 +107,15 @@
     return solstice.player.pause();
   }
 
-  const todayAt = (time) => {
+  // The latest moment the alarm was due: today, or yesterday, so a 23:59 alarm checked just after midnight still rings.
+  const lastDue = (time) => {
     const [h, m] = time.split(":").map(Number);
     const at = new Date();
     at.setHours(h, m, 0, 0);
+    if (at.getTime() > Date.now()) {
+      at.setDate(at.getDate() - 1);
+      at.setHours(h, m, 0, 0); // again: a clock change may have shifted today's
+    }
     return at;
   };
 
@@ -122,8 +131,8 @@
         if (now - snoozeUntil < LATE_MS) return ring();
         return;
       }
-      const at = todayAt(cfg.time);
-      if (now >= at.getTime() && now - at.getTime() < LATE_MS && store.get("lastRang", "") !== at.toDateString()) {
+      const at = lastDue(cfg.time);
+      if (now - at.getTime() < LATE_MS && store.get("lastRang", "") !== at.toDateString()) {
         store.set("lastRang", at.toDateString());
         return ring();
       }
@@ -172,10 +181,8 @@
               if (!/^\d\d:\d\d$/.test(time.input.value)) return (error.textContent = "Pick a time.");
               if (!uri) return (error.textContent = "The playlist needs a Spotify link or spotify: URI.");
               store.set("config", { time: time.input.value, uri });
-              // A time earlier today counts as done, so the first ring is the next one.
-              const at = todayAt(time.input.value);
-              if (Date.now() >= at.getTime()) store.set("lastRang", at.toDateString());
-              else store.remove("lastRang");
+              // A time already past counts as done, so the first ring is the next one.
+              store.set("lastRang", lastDue(time.input.value).toDateString());
               close();
               solstice.ui.toast(`Alarm set for ${time.input.value}. It only rings while Spotify is open.`, 6000);
             }),

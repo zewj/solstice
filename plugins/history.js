@@ -10,12 +10,24 @@
   const MIN_MS = 30000;
 
   let pending = [];
-  let cur = null; // { entry, playingSince, durationMs }
+  let cur = null; // { entry, playingSince, durationMs, pos, at } (pos: track position when last checked, at)
   let warnedFull = false;
 
   // Older versions kept up to 50000 plays; trim those once on load so the next flush fits.
   // The only parse of "plays": after this the list lives in memory and flush just appends and writes.
-  const stored = store.get("plays", []);
+  const stored = store.get("plays", null);
+  if (!Array.isArray(stored)) {
+    // An unreadable log would be overwritten by the next flush: keep the raw text.
+    try {
+      const raw = localStorage.getItem("solstice.history.plays");
+      if (raw != null) {
+        localStorage.setItem("solstice.history.plays-corrupt", raw);
+        console.error("[history] the saved plays can't be read; kept as solstice.history.plays-corrupt");
+      }
+    } catch (e) {
+      console.error("[history] can't back up the unreadable plays", e);
+    }
+  }
   let plays = Array.isArray(stored) ? stored.slice(-CAP) : [];
   if (Array.isArray(stored) && stored.length > CAP) {
     try {
@@ -37,6 +49,50 @@
 
   const durationOf = (item) => item?.duration?.milliseconds ?? (typeof item?.duration === "number" ? item.duration : 0);
 
+  const minMs = (c) => (c.durationMs ? Math.min(MIN_MS, c.durationMs / 2) : MIN_MS);
+  const posOf = (s, now) => s.positionAsOfTimestamp + (s.isPaused ? 0 : (now - s.timestamp) * (s.speed || 1));
+
+  function start(item, now, isPaused) {
+    const artists = item.artists || [];
+    cur = {
+      entry: {
+        uri: item.uri,
+        name: item.name || "",
+        artists: artists.map((a) => a.name),
+        artistUris: artists.map((a) => a.uri),
+        album: item.album?.name || "",
+        albumUri: item.album?.uri || "",
+        ts: now,
+        ms: 0,
+      },
+      playingSince: isPaused ? null : now,
+      durationMs: durationOf(item),
+    };
+  }
+
+  // Counts the time played since the last check of the same track. onChange is silent when a track starts over
+  // (repeat-one, or queued twice), so that shows only as a position that ran past the end and wrapped to the start.
+  // The window allows for buffering and a 12 s crossfade; anything else is a seek and stays one play.
+  // shortcut: tracks under 30 s can wrap more than once between checks, so their repeats stay one play.
+  function advance(state, now) {
+    const speed = state.speed || 1;
+    const pos = posOf(state, now);
+    if (cur.playingSince != null) {
+      const wrapped = pos - (cur.pos + (now - cur.at) * speed - cur.durationMs);
+      if (cur.durationMs > MIN_MS && now - cur.at < 4 * FLUSH_MS && wrapped > -5000 && wrapped < 13000) {
+        const restarted = Math.min(now, Math.max(cur.playingSince, now - pos / speed));
+        finish(restarted);
+        start(state.item, restarted, false);
+      }
+      cur.entry.ms += now - cur.playingSince;
+    }
+    // Left paused before it counted (overnight, or since Spotify opened): the play belongs to when it resumed.
+    else if (!state.isPaused && cur.entry.ms < minMs(cur)) cur.entry.ts = now;
+    cur.playingSince = state.isPaused ? null : now;
+    cur.pos = pos;
+    cur.at = now;
+  }
+
   function finish(now) {
     if (!cur) return;
     if (cur.playingSince != null) cur.entry.ms += now - cur.playingSince;
@@ -44,8 +100,7 @@
     // A suspended PC keeps "playing" time running; a single listen can't sensibly exceed the track.
     if (cur.durationMs) cur.entry.ms = Math.min(cur.entry.ms, cur.durationMs);
     cur.entry.ms = Math.round(cur.entry.ms);
-    const min = cur.durationMs ? Math.min(MIN_MS, cur.durationMs / 2) : MIN_MS;
-    if (cur.entry.ms >= min) pending.push(cur.entry);
+    if (cur.entry.ms >= minMs(cur)) pending.push(cur.entry);
     cur = null;
   }
 
@@ -56,27 +111,14 @@
       const valid = item && item.uri && item.type !== "ad";
       if (cur && valid && item.uri === cur.entry.uri) {
         // Same track: play/pause toggle.
-        if (cur.playingSince != null) cur.entry.ms += now - cur.playingSince;
-        cur.playingSince = state.isPaused ? null : now;
+        advance(state, now);
         return;
       }
       finish(now);
       if (!valid) return;
-      const artists = item.artists || [];
-      cur = {
-        entry: {
-          uri: item.uri,
-          name: item.name || "",
-          artists: artists.map((a) => a.name),
-          artistUris: artists.map((a) => a.uri),
-          album: item.album?.name || "",
-          albumUri: item.album?.uri || "",
-          ts: now,
-          ms: 0,
-        },
-        playingSince: state.isPaused ? null : now,
-        durationMs: durationOf(item),
-      };
+      start(item, now, state.isPaused);
+      cur.pos = posOf(state, now);
+      cur.at = now;
     } catch (e) {
       console.error("[history]", e);
     }
@@ -121,6 +163,12 @@
 
   solstice.player.onChange(onState);
   setInterval(() => {
+    try {
+      const state = cur && solstice.player.state();
+      if (state?.item?.uri === cur?.entry.uri && cur) advance(state, Date.now());
+    } catch {
+      // The player can be missing for a moment while it restarts; onChange still tracks the play.
+    }
     try {
       flush();
     } catch (e) {

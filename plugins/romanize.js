@@ -13,11 +13,22 @@
     なにぬねの: "na ni nu ne no", はひふへほ: "ha hi fu he ho", まみむめも: "ma mi mu me mo", やゆよ: "ya yu yo",
     らりるれろ: "ra ri ru re ro", わゐゑをん: "wa i e o n", がぎぐげご: "ga gi gu ge go", ざじずぜぞ: "za ji zu ze zo",
     だぢづでど: "da ji zu de do", ばびぶべぼ: "ba bi bu be bo", ぱぴぷぺぽ: "pa pi pu pe po", ぁぃぅぇぉ: "a i u e o",
-    ゃゅょゎゔ: "ya yu yo wa vu",
+    ゃゅょゎゔ: "ya yu yo wa vu", ゕゖ: "ka ka",
   };
   for (const [k, v] of Object.entries(rows)) [...k].forEach((c, i) => (KANA[c] = v.split(" ")[i]));
   const SMALL_Y = "ゃゅょ";
   const SMALL_V = "ぁぃぅぇぉ";
+
+  // A small vowel changes the sound only after these (ファ fa, ティ ti, ウィ wi, クォ kwo); elsewhere it lengthens (もぅ mou).
+  function smallVowel(r, v) {
+    if (r === "n") return "n'" + v;
+    if (r.endsWith(v)) return r + v;
+    if (r === "u") return "w" + v;
+    if (r === "i" && v === "e") return "ye";
+    if (r === "ku" || r === "gu") return r[0] + "w" + v;
+    if (/.u$|^(sh|ch|j)/.test(r) || (/^[td]e$/.test(r) && v === "i") || (/^[td]o$/.test(r) && v === "u")) return r.slice(0, -1) + v;
+    return r + v;
+  }
 
   // shortcut: は/へ/を as particles come out ha/he/o (needs word splitting), fine for reading along.
   function kana(text) {
@@ -49,8 +60,7 @@
         r = /^(sh|ch|j)/.test(r) ? r.slice(0, -1) + y.slice(1) : r.slice(0, -1) + y;
         i++;
       } else if (next && SMALL_V.includes(next)) {
-        const v = KANA[next];
-        r = r.endsWith(v) ? r + v : r === "u" ? "w" + v : r.slice(0, -1) + v; // ねぇ nee, ファ fa, ティ ti, ウィ wi
+        r = smallVowel(r, KANA[next]);
         i++;
       }
       if (geminate) r = (r.startsWith("ch") ? "t" : r[0].match(/[aeioun]/) ? "" : r[0]) + r;
@@ -93,10 +103,11 @@
 
   // Decide the language from all the lines together: one kanji-only line in a Japanese song is still Japanese.
   function lines(texts) {
-    const all = texts.join("\n");
+    // Some lyrics come with voicing marks and Hangul letters as separate characters: compose them first.
+    const all = texts.join("\n").normalize("NFC");
     if (KANA_RE.test(all) || HANGUL_RE.test(all)) {
       const note = KANA_RE.test(all) && HAN_RE.test(all) ? "Kanji are left as written: reading them needs a dictionary." : null;
-      return { out: texts.map((t) => hangul(kana(t))), note };
+      return { out: texts.map((t) => hangul(kana(t.normalize("NFC")))), note };
     }
     if (HAN_RE.test(all)) return { out: null, note: "Chinese can't be romanized here: it needs a dictionary of readings." };
     return { out: null, note: null };

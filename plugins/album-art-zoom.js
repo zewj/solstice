@@ -31,11 +31,16 @@
     caption.style.cssText = "margin:10px 0 0;color:var(--text-subdued,#b3b3b3)";
     caption.textContent = "Loading full size…";
     img.onload = () => (caption.textContent = `${img.naturalWidth} × ${img.naturalHeight} px`);
+    const big = url.replace(SIZE_640, SIZE_MAX);
+    // img.src reads back normalized, so comparing it with url could retry forever.
+    let retry = big !== url;
     img.onerror = () => {
-      if (img.src !== url) img.src = url;
-      else caption.textContent = "Couldn't load the cover.";
+      if (retry) {
+        retry = false;
+        img.src = url;
+      } else caption.textContent = "Couldn't load the cover.";
     };
-    img.src = url.replace(SIZE_640, SIZE_MAX);
+    img.src = big;
     body.append(img, caption);
 
     solstice.ui.dialog({

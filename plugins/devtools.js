@@ -14,10 +14,12 @@
     } catch {
       const ta = Object.assign(document.createElement("textarea"), { value: text });
       ta.style.cssText = "position:fixed;opacity:0";
-      document.body.append(ta);
+      const focused = document.activeElement;
+      (document.querySelector("dialog[open]") ?? document.body).append(ta); // the open dialog makes the page inert: nothing outside it can be selected
       ta.select();
       const ok = document.execCommand("copy");
       ta.remove();
+      focused?.focus();
       return ok;
     }
   }

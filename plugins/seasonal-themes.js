@@ -1,6 +1,6 @@
 // Seasonal themes: Spotify's accent color changes with the season and a few holidays.
 //   Palette: "Seasonal themes: pick by date", "Seasonal themes: use <season or holiday>", "Seasonal themes: turn off"
-// Northern-hemisphere seasons. Writes the same variables as dynamic-accent.js; run one or the other.
+// Seasons follow the hemisphere of the PC's time zone. Writes the same variables as dynamic-accent.js; run one or the other.
 (async () => {
   await solstice.ready;
 
@@ -16,6 +16,9 @@
     newyear: { name: "New Year", accent: "#f2c14e", hi: "#f5cd71", press: "#c29a3e" },
   };
 
+  // Southern time zones, where the seasons are six months apart from the north.
+  const SOUTH = /^(Australia|Antarctica)\/|^America\/(Argentina|Buenos_Aires|Catamarca|Cordoba|Jujuy|Mendoza|Rosario|Santiago|Punta_Arenas|Coyhaique|Montevideo|Asuncion|La_Paz|Lima|Sao_Paulo|Campo_Grande|Cuiaba|Bahia)\b|^Africa\/(Johannesburg|Maseru|Mbabane|Windhoek|Gaborone|Harare|Lusaka|Maputo|Blantyre)$|^Indian\/(Antananarivo|Mauritius|Reunion)$|^Pacific\/(Auckland|Chatham|Norfolk|Noumea|Fiji|Tongatapu|Easter)$|^Atlantic\/(Stanley|South_Georgia)$/;
+
   function byDate(d = new Date()) {
     const m = d.getMonth() + 1;
     const day = d.getDate();
@@ -23,9 +26,11 @@
     if (m === 12 && day >= 20 && day <= 26) return "christmas";
     if (m === 10 && day >= 24) return "halloween";
     if (m === 2 && day === 14) return "valentine";
-    if (m === 12 || m <= 2) return "winter";
-    if (m <= 5) return "spring";
-    if (m <= 8) return "summer";
+    const south = SOUTH.test(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const s = south ? ((m + 5) % 12) + 1 : m;
+    if (s === 12 || s <= 2) return "winter";
+    if (s <= 5) return "spring";
+    if (s <= 8) return "summer";
     return "autumn";
   }
 
@@ -35,10 +40,11 @@
 
   function apply() {
     try {
-      document.getElementById(STYLE_ID)?.remove();
+      const old = document.getElementById(STYLE_ID);
       const p = PALETTES[mode === "auto" ? byDate() : mode];
-      if (!p) return;
-      const style = document.createElement("style");
+      if (!p) return old?.remove();
+      // Updated in place: re-adding it every hour would put it after, and so over, dynamic-accent and theme-editor.
+      const style = old || document.createElement("style");
       style.id = STYLE_ID;
       style.textContent = `
 .encore-dark-theme, .encore-dark-theme .encore-base-set {
@@ -49,7 +55,7 @@
   --background-elevated-base: ${p.hi}; --background-elevated-highlight: ${p.hi}; --background-elevated-press: ${p.press};
   --background-tinted-base: ${p.accent}; --background-tinted-highlight: ${p.hi}; --background-tinted-press: ${p.press};
 }`;
-      document.body.appendChild(style);
+      if (!old) document.body.appendChild(style);
     } catch (e) {
       console.error("[seasonal-themes]", e);
     }

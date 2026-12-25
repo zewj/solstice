@@ -6,7 +6,7 @@
 
   const el = (tag, props = {}, css = "") => Object.assign(document.createElement(tag), props, css ? { style: css } : {});
   const subdued = "color:var(--text-subdued,#b3b3b3)";
-  const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const norm = (s) => String(s).toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
   async function searchTracks(term) {
     const r = await solstice.graphql("searchTracks", {

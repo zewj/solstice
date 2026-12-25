@@ -15,8 +15,9 @@
     try {
       const s = solstice.player.state();
       const uri = s?.item?.uri;
+      if (!uri || uri !== lastUri) return;
       const p = pos(s);
-      if (uri !== lastUri || !Number.isFinite(p)) return;
+      if (!Number.isFinite(p)) return;
       const all = store.get("positions", {});
       delete all[uri]; // re-adding moves it to the newest end
       if (!(p > len(s) - 30000)) all[uri] = Math.floor(p);
@@ -39,7 +40,8 @@
       sampler = null;
       if (!(len(s) > LONG)) return;
       const saved = store.get("positions", {})[uri];
-      if (!(saved > 30000)) return void (sampler = setInterval(sample, 5000));
+      // Already there: Spotify itself reopens on the last track at its old position.
+      if (!(saved > 30000) || Math.abs(pos(s) - saved) < 10000) return void (sampler = setInterval(sample, 5000));
       // Sampling starts only once the dialog closes, so the 0:00 start doesn't overwrite the saved spot.
       const { el, close } = solstice.ui.dialog({
         title: "Resume where you left off?",
@@ -51,7 +53,8 @@
             primary: true,
             onClick(close) {
               close();
-              if (lastUri === uri) solstice.player.seek(saved);
+              // lastUri trails a skip by up to 500 ms, so ask the player what is on now.
+              if (solstice.player.state()?.item?.uri === uri) solstice.player.seek(saved);
             },
           },
         ],

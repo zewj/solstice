@@ -24,12 +24,15 @@
           label: "Turn off and reload",
           primary: true,
           onClick: () => {
+            let off = [];
             try {
-              const off = new Set(JSON.parse(localStorage.getItem("solstice.disabled") || "[]"));
-              off.add(name);
-              localStorage.setItem("solstice.disabled", JSON.stringify([...off]));
+              off = JSON.parse(localStorage.getItem("solstice.disabled") || "[]");
+            } catch {} // unreadable: the loader treats it as empty too
+            try {
+              localStorage.setItem("solstice.disabled", JSON.stringify([...new Set(off).add(name)]));
             } catch (e) {
               console.error("[crash-guard]", e);
+              return ui.toast(`Couldn't switch off ${name}: ${e.message}`, 6000); // reloading would only bring the errors back
             }
             location.reload();
           },

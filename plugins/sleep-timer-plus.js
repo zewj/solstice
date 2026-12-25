@@ -7,9 +7,8 @@
   const toast = (t) => solstice.ui.toast(`Sleep Timer+: ${t}`);
   const setVol = (v) => solstice.playback.setVolume(Math.min(1, Math.max(0, v)));
   const FADE_MS = 60000;
-  let mode = null; // {kind:"time", end} | {kind:"songs", left} | {kind:"album", album}
+  let mode = null; // {kind:"time", end} | {kind:"songs", left} | {kind:"album", album, heard}
   let timer = null;
-  let lastUri; // the first onChange call just records the current track
 
   // Pause (if asked) and put the pre-fade volume back. The volume is kept in storage so a reload mid-fade restores it too.
   async function stop(msg, pause = true) {
@@ -30,14 +29,15 @@
   stop(null, false).catch((e) => console.warn("[sleep-timer-plus] restore", e));
 
   async function tick() {
-    if (mode?.kind !== "time") return;
+    const m = mode;
+    if (m?.kind !== "time") return;
     const left = mode.end - Date.now();
     if (left <= 0) return stop("paused, good night");
     if (left > FADE_MS || mode.noFade) return;
     let orig = store.get("restoreVolume", null);
     if (orig == null) {
       orig = Number(await solstice.playback.getVolume());
-      if (mode?.kind !== "time") return; // cancelled while we waited
+      if (mode !== m) return; // cancelled or restarted while we waited
       if (!(orig >= 0 && orig <= 1)) {
         console.warn("[sleep-timer-plus] getVolume returned", orig);
         mode.noFade = true;
@@ -48,13 +48,35 @@
     await setVol((orig * left) / FADE_MS);
   }
 
-  solstice.player.onChange((s) => {
+  // Songs and album modes. Polls the position because onChange never reports a track that repeats itself.
+  async function step() {
+    const m = mode;
+    const s = solstice.player.state();
     const uri = s?.item?.uri;
-    if (!uri || uri === lastUri) return;
-    lastUri = uri;
-    if (mode?.kind === "songs" && --mode.left <= 0) stop("paused after your songs").catch(console.warn);
-    else if (mode?.kind === "album" && s.item.album?.uri !== mode.album) stop("album over, paused").catch(console.warn);
-  });
+    if (!m || !uri || s.item.type === "ad") return;
+    const now = Date.now();
+    const pos = s.positionAsOfTimestamp + (s.isPaused ? 0 : (now - s.timestamp) * (s.speed || 1));
+    const last = m.last; // unset on the first look, which just records the current track
+    m.last = { uri, pos, now, isPaused: s.isPaused, dur: s.item.duration?.milliseconds ?? s.item.duration };
+    if (!last) return m.heard?.add(uri);
+    const elapsed = last.isPaused ? 0 : now - last.now;
+    const playedOut = last.pos + elapsed >= last.dur - 15000; // 15 s covers Spotify's longest crossfade
+    const looped = uri === last.uri && playedOut && pos < last.pos && pos <= elapsed + 2000;
+    if (uri === last.uri && !looped) return;
+    if (m.kind === "songs") {
+      if (--m.left <= 0) return stop("paused after your songs");
+      return;
+    }
+    // With repeat on the album never ends by itself: coming round to a track already heard counts as the end.
+    if (s.item.album?.uri !== m.album || (playedOut && m.heard.has(uri))) return stop("album over, paused");
+    m.heard.add(uri);
+  }
+
+  function startTimer(next, fn, ms) {
+    clearInterval(timer);
+    mode = next;
+    timer = setInterval(() => fn().catch((e) => console.warn("[sleep-timer-plus]", e)), ms);
+  }
 
   function ask(title, label, value, start) {
     const input = Object.assign(document.createElement("input"), { type: "number", min: 1, value });
@@ -79,8 +101,7 @@
     keywords: "sleep fade",
     run: () =>
       ask("Stop in how many minutes?", "Minutes", 30, (n) => {
-        mode = { kind: "time", end: Date.now() + n * 60000 };
-        timer = setInterval(() => tick().catch((e) => console.warn("[sleep-timer-plus]", e)), 1000);
+        startTimer({ kind: "time", end: Date.now() + n * 60000 }, tick, 1000);
         toast(`pausing in ${n} min`);
       }),
   });
@@ -91,7 +112,7 @@
     keywords: "sleep tracks",
     run: () =>
       ask("Stop after how many songs? (this one counts)", "Songs", 3, (n) => {
-        mode = { kind: "songs", left: n };
+        startTimer({ kind: "songs", left: n }, step, 500);
         toast(`pausing after ${n} song${n > 1 ? "s" : ""}`);
       }),
   });
@@ -104,7 +125,7 @@
       const album = solstice.player.state()?.item?.album?.uri;
       if (!album) return toast("nothing with an album is playing");
       await stop(null, false);
-      mode = { kind: "album", album };
+      startTimer({ kind: "album", album, heard: new Set() }, step, 500);
       toast("pausing when this album ends");
     },
   });

@@ -1,6 +1,6 @@
 // Play counts: how often you've played what's on now, from the local play history (history.js).
 //   Play counts: current track, artist and album    Play counts: show or hide badge
-// The badge sits after the now-playing title and updates on track change.
+// The badge sits after the now-playing title and updates on track change and when a play is saved.
 (async () => {
   await solstice.ready;
 
@@ -27,9 +27,12 @@
     return idx;
   }
   window.addEventListener("solstice:history", (e) => {
-    if (!idx) return; // not built yet: the first build reads the saved list
-    for (const p of e.detail?.removed || []) tally(p, -1);
-    for (const p of e.detail?.added || []) tally(p, 1);
+    // Not built yet: the first build reads the saved list.
+    if (idx) {
+      for (const p of e.detail?.removed || []) tally(p, -1);
+      for (const p of e.detail?.added || []) tally(p, 1);
+    }
+    badge();
   });
 
   function counts() {
@@ -67,11 +70,7 @@
     }
   }
 
-  // history.js logs a play when the next track starts and saves within 30 s, so refresh a bit after each change.
-  solstice.player.onChange(() => {
-    badge();
-    setTimeout(badge, 31000);
-  });
+  solstice.player.onChange(badge);
 
   solstice.commands.register({
     id: "play-counts.show",

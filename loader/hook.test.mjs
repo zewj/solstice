@@ -5,6 +5,11 @@ import vm from "node:vm";
 import assert from "node:assert";
 
 const [runtimeFile, loaderFile] = process.argv.slice(2);
+if (!runtimeFile || !loaderFile) {
+  // Plain `node --test` passes no files, and Spotify's runtime can't be in the repo. api.test.mjs covers the rest.
+  console.log("skipped: usage: node loader/hook.test.mjs <xpui-snapshot.js> dist/solstice.js");
+  process.exit(0);
+}
 const tokens = {};
 const modules = { 55131(m) { m.exports = { ok: true }; } };
 // One small token module per core service, shaped like Spotify's: let r=(0,i(62359).u)("PlayerAPI")

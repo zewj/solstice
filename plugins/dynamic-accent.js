@@ -80,7 +80,7 @@
       const x = fromHsl([h, s, l]);
       if (contrast(x, bg) >= 4.5 && contrast(x, [0, 0, 0]) >= 4.5) return x;
     }
-    return [255, 255, 255];
+    return null; // a light theme background: nothing passes both, keep the current accent
   }
 
   function apply(c) {
@@ -120,11 +120,15 @@
           ctx.drawImage(img, 0, 0, 24, 24);
           const data = ctx.getImageData(0, 0, 24, 24).data; // throws if the image tainted the canvas
           const c = dominant(data);
-          if (on && url === lastUrl && c) apply(readable(c, background()));
+          const accent = c && readable(c, background());
+          if (on && url === lastUrl && accent) apply(accent);
         } catch {
           if (!warned) solstice.ui.toast("Dynamic accent: can't read this album art, keeping the current accent");
           warned = true;
         }
+      };
+      img.onerror = () => {
+        if (url === lastUrl) lastUrl = null; // offline or a CDN hiccup: the next play/pause or track change tries again
       };
       img.src = url;
     } catch (e) {

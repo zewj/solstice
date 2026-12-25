@@ -153,7 +153,7 @@ const api = {
       watchTimer ??= setInterval(pollWatchers, 500);
       return () => {
         watchers.delete(sub);
-        if (!watchers.size) clearInterval(watchTimer), (watchTimer = undefined);
+        if (!watchers.size) clearInterval(watchTimer), (watchTimer = undefined), (watchErrors = 0);
       };
     },
   },
@@ -167,16 +167,20 @@ function pollWatchers() {
   let s: any;
   try {
     s = api.player.state();
-    watchErrors = 0;
   } catch (e) {
-    if (++watchErrors < 5) return; // a player re-init can fail a few ticks
-    clearInterval(watchTimer); // a broken lookup would otherwise fail twice a second forever
-    watchTimer = undefined;
-    watchErrors = 0; // a later onChange restarts the poller with its retries
-    watchers.clear();
-    console.error("[solstice] onChange stopped", e);
+    // A player re-init can fail a few ticks. After that keep the subscribers but retry slowly, so they work again once it's back.
+    if (++watchErrors === 5) {
+      clearInterval(watchTimer);
+      watchTimer = setInterval(pollWatchers, 10000);
+      console.error("[solstice] onChange: no player state, retrying every 10 s", e);
+    }
     return;
   }
+  if (watchErrors >= 5) {
+    clearInterval(watchTimer);
+    watchTimer = setInterval(pollWatchers, 500);
+  }
+  watchErrors = 0;
   const key = `${s?.item?.uri}|${s?.isPaused}`;
   for (const w of watchers) {
     if (w.last === key) continue;
@@ -344,8 +348,9 @@ function startBridge(bridge: { port: number; token: string }) {
   };
   let sent = "";
   let down = false; // watcher unreachable: don't post on every player update until a poll succeeds
+  let posting = false; // one post at a time: parallel ones can arrive out of order and leave an old track on OBS
   const report = () => {
-    if (down) return;
+    if (down || posting) return;
     try {
       const s = p.state();
       const it = s?.item;
@@ -360,9 +365,14 @@ function startBridge(bridge: { port: number; token: string }) {
       }).toString();
       if (body === sent) return;
       sent = body;
-      // A failed post (network or HTTP error) is retried by the next report.
-      const retry = () => sent === body && (sent = "");
-      fetch(`${base}/nowplaying`, { method: "POST", headers, body }).then((r) => r.ok || retry(), retry);
+      posting = true;
+      fetch(`${base}/nowplaying`, { method: "POST", headers, body, signal: AbortSignal.timeout(10000) })
+        .then((r) => r.ok, () => false)
+        .then((ok) => {
+          posting = false;
+          if (ok) report(); // send what changed meanwhile
+          else sent = ""; // retried by the next report
+        });
     } catch (e) {
       console.error("[solstice] bridge now-playing", e);
     }

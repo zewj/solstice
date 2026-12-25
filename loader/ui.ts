@@ -111,16 +111,16 @@ export function dialog(opts: { title: string; body: Node | string; buttons?: Dia
     row.appendChild(el);
   }
 
-  const opener = document.activeElement as HTMLElement | null;
   d.append(h, body, row);
   d.addEventListener("close", () => {
     // A toast sent just before closing stays visible: in the dialog underneath, if any, else the page.
     if (live && d.contains(live)) ([...document.querySelectorAll("dialog[open]")].filter((x) => x !== d).pop() ?? document.body).appendChild(live);
     d.remove();
-    opener?.focus?.();
   });
   document.body.appendChild(d);
+  // close() gives focus back by itself. Doing it again in the "close" event, which comes later, would undo a focus move made since.
   d.showModal();
+  d.scrollTop = 0; // focusing the button row scrolled a tall dialog to its end
   return { el: d, close };
 }
 
@@ -161,8 +161,11 @@ export function openPalette(): void {
   let active = 0;
   const { el, close } = dialog({ title: "Commands", body: wrap, buttons: [] });
   const render = () => {
-    const q = input.value.toLowerCase();
-    shown = commands.list().filter((c) => `${c.title} ${c.keywords ?? ""}`.toLowerCase().includes(q));
+    const words = input.value.toLowerCase().split(/\s+/);
+    shown = commands.list().filter((c) => {
+      const text = `${c.title} ${c.keywords ?? ""}`.toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
     active = Math.min(active, Math.max(0, shown.length - 1));
     list.replaceChildren(
       ...shown.map((c, i) => {
@@ -197,6 +200,7 @@ export function openPalette(): void {
     render();
   };
   input.onkeydown = (e) => {
+    if (e.isComposing) return; // Enter and arrows belong to the IME
     if (e.key === "ArrowDown") active = Math.min(active + 1, shown.length - 1);
     else if (e.key === "ArrowUp") active = Math.max(active - 1, 0);
     else if (e.key === "Enter") return runAt(active);
