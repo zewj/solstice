@@ -25,6 +25,7 @@
           contributorsLimit: 100,
           contributorsOffset: 0,
           enableCreditsRecognition: false,
+          enableAiDisclosure: false, // sent by Spotify since 1.3.14
         });
         const items = r?.data?.trackUnion?.creditsTrait?.contributors?.items;
         if (!Array.isArray(items)) {

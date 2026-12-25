@@ -10,8 +10,12 @@ if (!runtimeFile || !loaderFile) {
   console.log("skipped: usage: node loader/hook.test.mjs <xpui-snapshot.js> dist/solstice.js");
   process.exit(0);
 }
+const runtime = readFileSync(runtimeFile, "utf8");
+// The runtime ends by starting one entry module, whose id changes between Spotify versions: `var c=n(58870);c=n.O(c)`.
+const entryId = runtime.match(/=\w+\((\d+)\);\w+=\w+\.O\(\w+\)/)?.[1];
+assert.ok(entryId, "entry module id not found in the runtime");
 const tokens = {};
-const modules = { 55131(m) { m.exports = { ok: true }; } };
+const modules = { [entryId](m) { m.exports = { ok: true }; } };
 // One small token module per core service, shaped like Spotify's: let r=(0,i(62359).u)("PlayerAPI")
 for (const [i, name] of ["PlayerAPI", "PlaybackAPI", "LibraryAPI", "PlaylistAPI"].entries()) {
   tokens[name] = Symbol(name);
@@ -47,12 +51,12 @@ const ctx = {
 };
 ctx.self = ctx.window = ctx.globalThis = ctx;
 vm.createContext(ctx);
-vm.runInContext(readFileSync(runtimeFile, "utf8"), ctx);
+vm.runInContext(runtime, ctx);
 vm.runInContext(readFileSync(loaderFile, "utf8"), ctx);
 
 assert.equal(ctx.solstice.require?.m, modules, "hook did not receive rspack's require");
-assert.deepEqual(ctx.solstice.require(55131), { ok: true });
-assert.deepEqual(ctx.solstice.findSource(/ok: true/), ["55131"]);
+assert.deepEqual(ctx.solstice.require(entryId), { ok: true });
+assert.deepEqual(ctx.solstice.findSource(/ok: true/), [entryId]);
 assert.deepEqual(injected.filter((u) => u?.startsWith("/solstice-ext/")), ["/solstice-ext/a.css", "/solstice-ext/b.js"], "enabled user files, in order; off.js skipped");
 
 await ctx.solstice.ready;
