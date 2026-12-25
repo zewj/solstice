@@ -41,14 +41,19 @@ pub fn is_patched(spa: &Path) -> Res<bool> {
     Ok(ZipArchive::new(File::open(spa)?)?.index_for_name(MARKER).is_some())
 }
 
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
 /// Exclusive lock next to the spa, held for a whole apply/restore so the CLI and the watcher never interleave
 /// (they share one tmp file and the backup). Waits up to 30 s for the other side to finish.
 fn patch_lock(spa: &Path) -> Res<File> {
     use std::os::windows::fs::OpenOptionsExt;
     let path = spa.with_extension("spa.solstice-lock");
     for _ in 0..60 {
-        if let Ok(f) = fs::OpenOptions::new().write(true).create(true).share_mode(0).open(&path) {
-            return Ok(f);
+        match fs::OpenOptions::new().write(true).create(true).share_mode(0).open(&path) {
+            Ok(f) => return Ok(f),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {}
+            // Spotify's folder is missing or not writable: waiting won't help.
+            Err(e) => return Err(format!("can't create {}: {e}", path.display()).into()),
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -65,6 +70,11 @@ type Stamp = Option<(u64, std::time::SystemTime)>;
 
 fn stamp(p: &Path) -> Stamp {
     fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))).ok()
+}
+
+/// Give Spotify's updater time to finish writing before touching the file. A future mtime (Err) counts as settled.
+fn just_written(spa: &Path) -> bool {
+    stamp(spa).is_some_and(|(_, t)| t.elapsed().is_ok_and(|d| d.as_secs() < 5))
 }
 
 fn replace_if_unchanged(tmp: &Path, spa: &Path, before: Stamp) -> Res<()> {
@@ -109,16 +119,33 @@ fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
 pub fn restore(spa: &Path) -> Res<()> {
     let _lock = patch_lock(spa)?;
     let bak = backup_of(spa);
-    // A spa that isn't a readable zip (crash mid-write, disk error) is recovered from an intact backup.
-    let broken = is_patched(spa).is_err() && is_patched(&bak).is_ok_and(|patched| !patched);
-    if !broken && !is_patched(spa)? {
+    let before = stamp(spa);
+    // A missing spa or one that isn't a readable zip (crash mid-write, disk error) is recovered from the backup.
+    let patched = match File::open(spa) {
+        Ok(f) => match ZipArchive::new(f) {
+            Ok(z) => z.index_for_name(MARKER).is_some(),
+            Err(_) if just_written(spa) => {
+                return Err(format!("{} is still being written (Spotify updating?); try again in a few seconds", spa.display()).into());
+            }
+            Err(_) => true,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(format!("can't read {}: {e}", spa.display()).into()), // in use, not broken
+    };
+    if !patched {
         // Also covers a Spotify update: never put an older backup over a newer pristine spa.
         println!("{} is not patched, nothing to restore", spa.display());
         return Ok(());
     }
+    // Never swap a working patched spa for a damaged backup.
+    match is_patched(&bak) {
+        Ok(false) => {}
+        Ok(true) => return Err(format!("the backup {} is itself patched; reinstall Spotify", bak.display()).into()),
+        Err(e) => return Err(format!("the backup {} is missing or damaged ({e}); reinstall Spotify", bak.display()).into()),
+    }
     let tmp = spa.with_extension("spa.solstice-tmp");
     copy_synced(&bak, &tmp)?;
-    replace(&tmp, spa)?;
+    replace_if_unchanged(&tmp, spa, before)?;
     println!("restored {}", spa.display());
     Ok(())
 }
@@ -213,9 +240,7 @@ fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, last_ok: &mut Option<u6
     if !spa.exists() {
         return Ok(None);
     }
-    let spa_time = fs::metadata(spa)?.modified()?;
-    // Give Spotify's updater time to finish writing before reading the file. A future mtime (Err) counts as settled.
-    if spa_time.elapsed().is_ok_and(|d| d.as_secs() < 5) {
+    if just_written(spa) {
         return Ok(None);
     }
     // Taken before reading, so a change made during this tick is seen by the next one.
@@ -257,7 +282,12 @@ fn bundled_files(spa: &Path) -> Res<Vec<(String, Vec<u8>)>> {
 
 /// The user's *.css and *.js files sorted by name, plus the names skipped as unsafe.
 fn user_files(ext: &Path) -> Res<(Vec<(String, Vec<u8>)>, Vec<String>)> {
-    let Ok(dir) = fs::read_dir(ext) else { return Ok((vec![], vec![])) };
+    let dir = match fs::read_dir(ext) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        // Not "no files": that would re-patch Spotify without the user's extensions.
+        Err(e) => return Err(format!("can't read {}: {e}", ext.display()).into()),
+    };
     let (mut out, mut skipped) = (vec![], vec![]);
     for entry in dir {
         let entry = entry?;
@@ -284,9 +314,11 @@ fn log(home: &Path, msg: &str) {
 }
 
 fn copy_synced(src: &Path, dst: &Path) -> Res<()> {
-    fs::copy(src, dst)?;
-    File::options().write(true).open(dst)?.sync_all()?; // flushing needs write access
-    Ok(())
+    let copied = fs::copy(src, dst).and_then(|_| File::options().write(true).open(dst)?.sync_all()); // flushing needs write access
+    if copied.is_err() {
+        let _ = fs::remove_file(dst); // a full disk must not stay full of a partial copy
+    }
+    Ok(copied?)
 }
 
 fn replace(tmp: &Path, spa: &Path) -> Res<()> {
@@ -459,6 +491,61 @@ mod tests {
     }
 
     #[test]
+    fn restore_keeps_a_patched_spa_when_the_backup_is_bad() {
+        let (dir, spa) = fake_spa("badbak");
+        let ext = dir.join("ext");
+        apply_with(&spa, &ext, BR).unwrap();
+        let patched = fs::read(&spa).unwrap();
+        let bak = backup_of(&spa);
+        fs::write(&bak, b"truncated").unwrap();
+        assert!(restore(&spa).unwrap_err().to_string().contains("damaged"));
+        fs::copy(&spa, &bak).unwrap();
+        assert!(restore(&spa).unwrap_err().to_string().contains("itself patched"));
+        fs::remove_file(&bak).unwrap();
+        assert!(restore(&spa).unwrap_err().to_string().contains("missing"));
+        assert_eq!(fs::read(&spa).unwrap(), patched);
+        assert!(!spa.with_extension("spa.solstice-tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_recovers_a_missing_spa_but_not_one_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, spa) = fake_spa("inuse");
+        let original = fs::read(&spa).unwrap();
+        apply_with(&spa, &dir.join("ext"), BR).unwrap();
+        fs::write(&spa, b"half-written Spotify update").unwrap();
+        // Shares only delete: a rename over it could succeed, but reading it can't.
+        let updater = File::options().write(true).share_mode(4).open(&spa).unwrap();
+        assert!(restore(&spa).unwrap_err().to_string().contains("can't read"));
+        drop(updater);
+        assert_eq!(fs::read(&spa).unwrap(), b"half-written Spotify update");
+        fs::remove_file(&spa).unwrap();
+        restore(&spa).unwrap();
+        assert_eq!(fs::read(&spa).unwrap(), original);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_spotify_folder_fails_at_once() {
+        let dir = std::env::temp_dir().join(format!("solstice-nodir-{}", std::process::id()));
+        let start = Instant::now();
+        assert!(apply_with(&dir.join("xpui.spa"), &dir, BR).unwrap_err().to_string().contains("can't create"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn unreadable_extensions_folder_is_an_error() {
+        let (dir, spa) = fake_spa("extfile");
+        let ext = dir.join("ext");
+        fs::write(&ext, b"a file, so read_dir fails").unwrap();
+        let original = fs::read(&spa).unwrap();
+        assert!(apply_with(&spa, &ext, BR).is_err());
+        assert_eq!(fs::read(&spa).unwrap(), original);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn test_retry_blocked_expires() {
         let now = Instant::now();
         assert!(retry_blocked(Some((1, now)), 1), "same inputs, just failed");
@@ -535,6 +622,9 @@ mod tests {
 
         // A corrupted spa is recovered from the backup.
         fs::write(&spa, b"not a zip").unwrap();
+        assert!(restore(&spa).unwrap_err().to_string().contains("still being written"));
+        assert_eq!(fs::read(&spa).unwrap(), b"not a zip");
+        age(&spa);
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
         fs::remove_dir_all(&dir).unwrap();

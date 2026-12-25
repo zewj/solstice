@@ -21,7 +21,7 @@
   // doesn't answer; so the fields also go in the query string (trigger.query in automations).
   function fire(url, fields) {
     const q = new URLSearchParams(Object.entries(fields).filter(([, v]) => v != null));
-    return fetch(`${url}?${q}`, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(fields) });
+    return fetch(`${url}?${q}`, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(fields), signal: AbortSignal.timeout(10000) });
   }
 
   const fields = (event, s) => ({
@@ -32,11 +32,17 @@
     uri: s?.item?.uri,
   });
 
+  // One request at a time: parallel ones can overtake each other, so automations could see "pause" before "start".
+  let queue = Promise.resolve();
   function send(event, s) {
-    const cfg = store.get("config", null);
-    const url = cfg && hookUrl(cfg.base, cfg.id);
-    if (!url || !cfg.events?.[event]) return;
-    fire(url, fields(event, s)).catch((e) => console.warn("[home-assistant]", e));
+    const body = fields(event, s);
+    queue = queue
+      .then(() => {
+        const cfg = store.get("config", null); // read when sending: it may be turned off while the event waits
+        const url = cfg && hookUrl(cfg.base, cfg.id);
+        if (url && cfg.events?.[event]) return fire(url, body);
+      })
+      .catch((e) => console.warn("[home-assistant]", e));
   }
 
   window.__solsticeHassOff?.(); // re-injecting must not leave the old watcher running

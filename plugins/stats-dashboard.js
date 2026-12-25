@@ -38,7 +38,7 @@
         m.set(k[0], e);
       }
     }
-    return [...m.values()].sort((a, b) => b[by] - a[by] || b.plays - a.plays).slice(0, n);
+    return [...m.values()].sort((a, b) => b[by] - a[by] || b.plays - a.plays || b.ms - a.ms).slice(0, n);
   }
 
   function list(title, rows, by) {
@@ -94,7 +94,7 @@
       const totalMs = plays.reduce((s, p) => s + (p.ms || 0), 0);
       summary.textContent = `${plays.length.toLocaleString()} plays, ${fmtMin(totalMs)}. History since ${new Date(all[0].ts).toLocaleDateString()}.`;
       results.replaceChildren(
-        list("Top tracks", top(plays, (p) => [[p.uri, `${p.name} · ${(p.artists || []).join(", ")}`]], by), by),
+        list("Top tracks", top(plays, (p) => [[p.uri, [p.name, ...(p.artists?.length ? [p.artists.join(", ")] : [])].join(" · ")]], by), by),
         list("Top artists", top(plays, (p) => (p.artists || []).map((a, i) => [p.artistUris?.[i] || a, a]), by), by),
         list("Top albums", top(plays, (p) => [p.album && [p.albumUri || p.album, p.album]], by), by),
       );

@@ -14,6 +14,7 @@
   const PER_ARTIST = 20;
   const POOL = 3; // artists read at once
   const PAGE = 50;
+  const GIVE_UP = 10; // failures in a row before the remaining artists aren't asked (rate limit, or Spotify changed)
 
   // Same guards as random-album's readAll: unexpected shape throws, an ignored offset stops the loop.
   async function readAll(fetchPage, what) {
@@ -52,13 +53,20 @@
     return Number.isFinite(t) ? t : null;
   }
 
-  async function releases(artist, cache) {
+  // Release dates are calendar days stored as UTC midnight, so compare them with the user's own calendar day, not the clock.
+  function today() {
+    const d = new Date();
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+
+  async function releases(artist, cache, stop) {
     const hit = cache[artist.uri];
     if (hit && Date.now() - hit.at < TTL && Array.isArray(hit.items)) return hit;
+    if (stop) throw stop;
     const d = await solstice.graphql("queryArtistDiscographyAll", { uri: artist.uri, offset: 0, limit: PER_ARTIST, order: "DATE_DESC" });
     const u = d?.data?.artistUnion;
     if (u?.__typename !== "Artist" || !Array.isArray(u.discography?.all?.items)) throw oops(`read ${artist.name || artist.uri}`, d);
-    const since = Date.now() - KEEP * DAY;
+    const since = today() - KEEP * DAY;
     let undated = 0;
     let total = 0;
     const items = [];
@@ -88,21 +96,26 @@
     const old = store.get("cache", {});
     const cache = {}; // rebuilt from followed artists only, so unfollowed ones drop out
     for (const a of artists) if (old[a.uri]) cache[a.uri] = old[a.uri];
-    const since = Date.now() - days * DAY;
+    const until = today() + DAY; // announced releases with a later date aren't out yet
+    const since = today() - days * DAY;
     const found = new Map(); // by uri: a collaboration shows up under each artist
     let failed = 0;
+    let streak = 0;
     let done = 0;
     let undated = 0;
     let total = 0;
     let lastErr;
     await pool(artists, POOL, async (a) => {
       try {
-        const got = await releases(a, cache);
+        const asked = cache[a.uri];
+        const got = await releases(a, cache, streak >= GIVE_UP ? lastErr : null);
+        if (got !== asked) streak = 0; // a cached answer says nothing about Spotify
         undated += got.undated ?? 0;
         total += got.total ?? got.items.length;
-        for (const r of got.items) if (r.date >= since && !found.has(r.uri)) found.set(r.uri, r);
+        for (const r of got.items) if (r.date >= since && r.date < until && !found.has(r.uri)) found.set(r.uri, r);
       } catch (e) {
         failed++;
+        streak++;
         lastErr = e;
         console.warn(`[${NAME}] skipped ${a.uri}`, e?.raw ?? e);
       }

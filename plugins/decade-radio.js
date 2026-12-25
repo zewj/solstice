@@ -62,6 +62,10 @@
               close();
               try {
                 store.set("last", { from: a, to: b, genre: g, n });
+              } catch (e) {
+                console.warn(`[${NAME}] last choice not saved`, e); // full storage must not stop the search
+              }
+              try {
                 const term = `year:${a}-${b}` + (g ? ` genre:"${g}"` : "");
                 // A random page of the top 200 so each run differs; fall back to page one when it's short.
                 let uris = await search(term, 50 * Math.floor(Math.random() * 4));

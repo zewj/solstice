@@ -5,8 +5,8 @@
   const NAME = "Sample finder";
   const toast = (t) => solstice.ui.toast(`${NAME}: ${t}`);
 
-  // "Song - Remastered 2011" or "Song (feat. X)" finds nothing on WhoSampled; search the bare title.
-  const bare = (title) => title.replace(/\s+-\s+.*$/, "").replace(/\s*[([](feat|ft|with)\.?\s[^)\]]*[)\]]/gi, "").trim() || title;
+  // "Song - Remastered 2011" or "Song (feat. X)" or "Song ft. X" finds nothing on WhoSampled; search the bare title.
+  const bare = (title) => title.replace(/\s+-\s+.*$/, "").replace(/\s*[([](feat|ft|with)\.?\s[^)\]]*[)\]]/gi, "").replace(/\s+(feat|ft)\.\s.*$/i, "").trim() || title;
 
   function searchUrl() {
     const item = solstice.player.state()?.item;

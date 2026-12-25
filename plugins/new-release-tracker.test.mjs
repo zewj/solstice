@@ -1,4 +1,4 @@
-// node plugins/new-release-tracker.test.mjs: artist filter, date window, dedupe, one failing artist, concurrency cap and the 12 h cache.
+// node plugins/new-release-tracker.test.mjs: artist filter, date window, dedupe, one failing artist, concurrency cap, the 12 h cache, calendar days and giving up.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
@@ -16,6 +16,8 @@ const discography = {
 
 const mem = new Map();
 const calls = [];
+let followed = ["a", "b", "c", "d", "e"];
+let now = null; // set: a fixed clock
 let inFlight = 0;
 let maxInFlight = 0;
 let filterAsked;
@@ -27,7 +29,14 @@ let dlg;
 const commands = {};
 const ctx = {
   console: { ...console, warn() {} },
-  Date,
+  Date: class extends Date {
+    constructor(...a) {
+      super(...(a.length || now == null ? a : [now]));
+    }
+    static now() {
+      return now ?? Date.now();
+    }
+  },
   Promise,
   document: { createElement: el },
   solstice: {
@@ -42,8 +51,8 @@ const ctx = {
       getContentsPrimaryFilterId: (t) => ((filterAsked = t), "artist-filter"),
       getContents: async ({ offset, filters }) => {
         assert.deepEqual([...filters], ["artist-filter"]);
-        const items = ["a", "b", "c", "d", "e"].map((x) => ({ uri: `spotify:artist:${x}`, name: x.toUpperCase() }));
-        return { items: offset ? [] : [...items, { uri: "spotify:album:x" }], totalLength: 6 };
+        const items = followed.map((x) => ({ uri: `spotify:artist:${x}`, name: x.toUpperCase() }));
+        return { items: offset ? [] : [...items, { uri: "spotify:album:x" }], totalLength: followed.length + 1 };
       },
     },
     graphql: async (name, vars) => {
@@ -87,4 +96,27 @@ for (const k of Object.keys(discography)) discography[k] = [rel(`spotify:album:$
 const undated = await show();
 assert.deepEqual(undated.names, []);
 assert.match(undated.status, /Couldn't read release dates/);
+// Calendar days in the user's zone, whatever the UTC clock says; later-dated releases aren't out yet.
+const on = (day) => ({ releases: { items: [{ uri: day, name: day, type: "ALBUM", date: { isoString: `${day}T00:00:00Z`, precision: "DAY" } }] } });
+followed = ["a"];
+discography["spotify:artist:a"] = ["2026-01-07", "2026-01-06", "2026-01-05", "2026-01-04", "2026-01-03"].map(on);
+for (const [tz, at] of [
+  ["America/Los_Angeles", "2026-01-06T01:00:00Z"], // evening of the 5th
+  ["Pacific/Auckland", "2026-01-04T19:00:00Z"], // morning of the 5th
+]) {
+  process.env.TZ = tz;
+  now = Date.parse(at);
+  mem.clear();
+  mem.set("new-release-tracker.days", "1");
+  assert.deepEqual((await show()).names, ["2026-01-05", "2026-01-04"], `today and yesterday in ${tz}`);
+}
+
+// Everything failing: stop asking after a run of failures, but still show what's cached.
+followed = ["a", ...Array.from({ length: 200 }, (_, i) => `x${i}`)];
+for (const x of followed.slice(1)) discography[`spotify:artist:${x}`] = "fail";
+calls.length = 0;
+const broken = await show();
+assert.ok(calls.length <= 12, `gave up early (asked ${calls.length})`);
+assert.deepEqual(broken.names, ["2026-01-05", "2026-01-04"]);
+assert.match(broken.status, /200 couldn't be read/);
 console.log("new-release-tracker tests passed");

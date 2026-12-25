@@ -249,10 +249,15 @@
       let uris = [];
       for (const uri of v.uris) uris.push(...(await readTracks(uri)).map((t) => t.uri));
       const all = uris.length;
+      if (!all) return solstice.ui.toast(`${NAME}: those playlists are empty`);
       if (v.skip) uris = [...new Set(uris)];
       const name = v.name.trim() || "Merged";
       const pl = await createPlaylist(name);
-      await addTracks(pl, uris);
+      try {
+        await addTracks(pl, uris);
+      } catch (e) {
+        throw oops(`add every track, so the new playlist "${name}" is incomplete`, e);
+      }
       solstice.ui.toast(`${NAME}: made "${name}" with ${uris.length} tracks${all > uris.length ? ` (${all - uris.length} duplicates skipped)` : ""}`);
     }),
   });

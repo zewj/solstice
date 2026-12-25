@@ -68,8 +68,21 @@ fn random_token() -> Res<String> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)
+    let mut res = fs::write(&tmp, bytes);
+    if res.is_ok() {
+        // Windows refuses to replace a file while a reader such as OBS has it open; those reads last milliseconds.
+        for attempt in 0..5 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            res = fs::rename(&tmp, path);
+            if res.is_ok() {
+                return res;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    res
 }
 
 /// The stored config, or a new one (free port, fresh token). Kept across restarts: both are baked into the patched
@@ -265,6 +278,7 @@ impl Bridge {
         if !page_alive(&st) {
             return Err("Spotify isn't running with Solstice");
         }
+        st.queue.retain(|(t, _)| t.elapsed() < COMMAND_TTL); // expired presses must not crowd out a fresh one
         if st.queue.len() < 16 {
             st.queue.push_back((Instant::now(), verb));
         }
@@ -322,7 +336,8 @@ impl Bridge {
             (_, "") => String::new(),
             ("", t) => t.to_string(),
             (a, t) => format!("{a} - {t}"),
-        };
+        }
+        .replace(char::is_control, " "); // `solstice now` prints this: no terminal escapes from a track's tags
         let json = format!(
             "{{\"title\":{},\"artist\":{},\"album\":{},\"cover\":{},\"uri\":{},\"playing\":{}}}\n",
             json_str(get("title")),
@@ -470,7 +485,7 @@ fn vk(key: &str) -> Option<u32> {
 /// `ctrl+alt+right = next` lines as (modifiers, virtual key, verb), plus a message per bad line.
 fn parse_hotkeys(text: &str) -> (Vec<(u32, u32, &'static str)>, Vec<String>) {
     let (mut keys, mut errors) = (vec![], vec![]);
-    for (n, raw) in text.lines().enumerate() {
+    for (n, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim().to_ascii_lowercase();
         if line.is_empty() {
             continue;
@@ -500,6 +515,15 @@ fn parse_hotkeys(text: &str) -> (Vec<(u32, u32, &'static str)>, Vec<String>) {
     (keys, errors)
 }
 
+/// None when the file exists but can't be read right now (an editor is saving it).
+fn read_hotkeys(file: &Path) -> Option<String> {
+    match fs::read(file) {
+        Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 fn modified(p: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
@@ -522,13 +546,14 @@ fn hotkey_loop(file: &Path, bridge: &Bridge) {
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let stamp = modified(file);
-            if stamp != seen {
+            // Unreadable: keep the current keys and try again on the next tick.
+            if let Some(text) = (stamp != seen).then(|| read_hotkeys(file)).flatten() {
                 seen = stamp;
                 for id in 0..registered.len() {
                     UnregisterHotKey(std::ptr::null_mut(), id as i32);
                 }
                 registered.clear();
-                let (keys, errors) = parse_hotkeys(&fs::read_to_string(file).unwrap_or_default());
+                let (keys, errors) = parse_hotkeys(&text);
                 errors.iter().for_each(|e| log(&home, e));
                 for (mods, key, verb) in keys {
                     if RegisterHotKey(std::ptr::null_mut(), registered.len() as i32, mods, key) == 0 {
@@ -657,6 +682,68 @@ mod tests {
         assert_eq!(errors.len(), 3, "{errors:?}");
         let (defaults, errors) = parse_hotkeys(DEFAULT_HOTKEYS);
         assert!(errors.is_empty() && defaults.len() == 3, "{errors:?}");
+    }
+
+    #[test]
+    fn test_hotkeys_file_bom_and_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::env::temp_dir().join(format!("solstice-hotkeys-{}.txt", std::process::id()));
+        assert_eq!(read_hotkeys(&f).as_deref(), Some(""), "deleted file: no hotkeys");
+        fs::write(&f, "\u{feff}ctrl+f9 = next\n").unwrap();
+        let (keys, errors) = parse_hotkeys(&read_hotkeys(&f).unwrap());
+        assert!(errors.is_empty() && keys == [(0x4002, 0x78, "next")], "{errors:?}");
+        let locked = fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert_eq!(read_hotkeys(&f), None, "locked by an editor: retry, don't drop the keys");
+        drop(locked);
+        fs::write(&f, b"ctrl+f9 = next # \xe9\n").unwrap();
+        assert_eq!(parse_hotkeys(&read_hotkeys(&f).unwrap()).0.len(), 1, "an ANSI file still works");
+        fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn test_write_atomic_while_file_is_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("solstice-atomic-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("nowplaying.txt");
+        fs::write(&f, "old").unwrap();
+        let open = || fs::OpenOptions::new().read(true).share_mode(3).open(&f).unwrap(); // how OBS opens it
+        let reader = open();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(reader);
+        });
+        write_atomic(&f, b"new").unwrap();
+        t.join().unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "new");
+        let reader = open();
+        assert!(write_atomic(&f, b"newer").is_err());
+        drop(reader);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left behind");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_send_drops_expired_before_the_cap() {
+        let b = new_bridge(cfg(), std::env::temp_dir());
+        {
+            let mut st = b.state.lock().unwrap();
+            st.last_poll = Some(Instant::now());
+            let old = Instant::now().checked_sub(COMMAND_TTL + Duration::from_secs(1)).unwrap();
+            st.queue.extend([(old, "next"); 16]);
+        }
+        b.send("pause").unwrap();
+        let st = b.state.lock().unwrap();
+        assert_eq!(st.queue.iter().map(|(_, v)| *v).collect::<Vec<_>>(), ["pause"]);
+    }
+
+    #[test]
+    fn test_now_line_has_no_control_chars() {
+        let out = std::env::temp_dir().join(format!("solstice-ctrl-{}", std::process::id()));
+        let b = new_bridge(cfg(), out.clone());
+        b.now_playing(b"title=a%1b%5d0%3bx%07%0ab&artist=A").unwrap();
+        assert_eq!(b.state.lock().unwrap().now, "A - a ]0;x  b");
+        fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]

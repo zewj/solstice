@@ -11,7 +11,15 @@
   const PAGE = 100;
 
   const getAlbum = (uri) => solstice.graphql("getAlbum", { uri, locale: "", offset: 0, limit: 50 });
-  const pick = (arr, k) => [...arr].sort(() => Math.random() - 0.5).slice(0, k);
+  // Fisher-Yates: sorting by a random comparator favours some positions.
+  const pick = (arr, k) => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a.slice(0, k);
+  };
 
   // All of Liked Songs, page by page (same guards as auto-archive's readAll).
   async function readLiked() {

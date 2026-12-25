@@ -30,7 +30,7 @@
 
   function recap(plays) {
     const totalMs = plays.reduce((s, p) => s + (p.ms || 0), 0);
-    const tracks = tally(plays, (p) => [[p.uri, `${p.name} · ${(p.artists || []).join(", ")}`]]);
+    const tracks = tally(plays, (p) => [[p.uri, [p.name, ...(p.artists?.length ? [p.artists.join(", ")] : [])].join(" · ")]]);
     const artists = tally(plays, (p) => (p.artists || []).map((a, i) => [p.artistUris?.[i] || a, a]));
     const days = tally(plays, (p) => [[dayKey(p.ts), dayKey(p.ts)]]);
     // shortcut: "most looped" = most plays of one track in a single day; repeat-one replays aren't logged separately yet.
@@ -53,7 +53,7 @@
     };
     const s = [];
     s.push([h(rangeLabel), el("p", big, mins(r.totalMs)), sub(`minutes listened, across ${r.plays.toLocaleString()} plays`)]);
-    s.push([h("Your top artists"), ranked(r.artists)]);
+    if (r.artists.length) s.push([h("Your top artists"), ranked(r.artists)]);
     s.push([h("Your top tracks"), ranked(r.tracks)]);
     if (r.topDay) {
       const date = new Date(`${r.topDay.label}T12:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -64,7 +64,7 @@
       s.push([
         h("On repeat"),
         el("p", "font:800 clamp(28px,5vw,56px)/1.15 system-ui,sans-serif;margin:0", p.name),
-        sub(`${(p.artists || []).join(", ")}: ${r.loop.plays} times on ${new Date(p.ts).toLocaleDateString()}`),
+        sub(`${p.artists?.length ? `${p.artists.join(", ")}: ` : ""}${r.loop.plays} times on ${new Date(p.ts).toLocaleDateString()}`),
       ]);
     }
     return s;

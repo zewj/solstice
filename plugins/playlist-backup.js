@@ -229,7 +229,8 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
-  const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  // Spreadsheets run a cell starting with = + - @ as a formula even when quoted; a leading ' makes it text.
+  const csvCell = (v) => `"${String(v ?? "").replace(/^(?=\s*[=+\-@])/, "'").replace(/"/g, '""')}"`;
   console.assert(csvCell('a "b", c') === '"a ""b"", c"');
   const iso = (ms) => (ms ? new Date(ms).toISOString() : "");
 
@@ -266,7 +267,7 @@
       const [type, build] = FORMATS[v.fmt];
       const a = Object.assign(document.createElement("a"), {
         href: URL.createObjectURL(new Blob([build(name, v.uri, tracks)], { type })),
-        download: `${name.replace(/[^\w.-]+/g, "_")}.${v.fmt}`,
+        download: `${name.replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, "_")}.${v.fmt}`,
       });
       document.body.append(a);
       a.click();

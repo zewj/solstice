@@ -1,5 +1,5 @@
 // Playlist history: snapshot a playlist's tracks (on demand, and again each time Spotify starts) and
-// see what was added or removed since the previous snapshot. Keeps the last 10 changed snapshots.
+// see what was added or removed since the previous snapshot. Keeps the last 5 changed snapshots.
 //   Palette: "Playlist history: snapshot a playlist", "Playlist history: show changes", "Playlist history: stop watching a playlist"
 (async () => {
   await solstice.ready;
@@ -234,18 +234,28 @@
   // ~40 chars a uri: 25000 is ~1 MB of the ~5 M-char localStorage shared with Spotify and every other plugin.
   const MAX_URIS = 25000;
   // snaps: { [playlistUri]: { name, list: [{ ts, uris }] } }; names: { [trackUri]: "Title · Artist" }
-  const diff = (prev, cur) => {
-    const a = new Set(prev);
-    const b = new Set(cur);
-    return { added: cur.filter((u) => !a.has(u)), removed: prev.filter((u) => !b.has(u)) };
+  // Counts copies: a playlist can hold the same song twice, and adding or removing one copy is a change.
+  const minus = (list, other) => {
+    const left = new Map();
+    for (const u of other) left.set(u, (left.get(u) ?? 0) + 1);
+    return list.filter((u) => {
+      const n = left.get(u) ?? 0;
+      if (n) left.set(u, n - 1);
+      return !n;
+    });
   };
+  const diff = (prev, cur) => ({ added: minus(cur, prev), removed: minus(prev, cur) });
   console.assert(JSON.stringify(diff(["a", "b"], ["b", "c"])) === '{"added":["c"],"removed":["a"]}');
 
-  /** Takes a snapshot; returns false when nothing changed since the last one, null when it was skipped as too big. */
-  async function snapshot(uri, name) {
+  /**
+   * Takes a snapshot; returns false when nothing changed since the last one, null when it was skipped as too big,
+   * undefined when storage refused it (save() has told the user).
+   */
+  async function snapshot(uri, name, onlyIfWatched = false) {
     const tracks = await readTracks(uri);
     const uris = tracks.map((t) => t.uri);
     const snaps = store.get("snaps", {});
+    if (onlyIfWatched && !snaps[uri]) return false; // unwatched while its tracks were being read
     const entry = (snaps[uri] ??= { name, list: [] });
     entry.name = name;
     if (entry.list.at(-1)?.uris.join() === uris.join()) return false;
@@ -260,8 +270,13 @@
       return null;
     }
     const names = store.get("names", {});
-    for (const t of tracks) names[t.uri] = label(t);
-    return save("snaps", snaps) && save("names", keepNames(names, snaps));
+    for (const t of tracks) if (t.name) names[t.uri] = label(t); // a nameless (unavailable) track keeps its known name
+    const before = store.get("snaps", {});
+    if (!save("snaps", snaps)) return undefined;
+    if (save("names", keepNames(names, snaps))) return true;
+    // Without this the next run sees "no changes" and the new tracks never get names.
+    save("snaps", before);
+    return undefined;
   }
 
   // Names only for uris some snapshot still holds, so the map shrinks as snapshots age out or are unwatched.
@@ -283,6 +298,7 @@
       const v = await form("Snapshot a playlist", [{ key: "uri", label: "Playlist (re-snapshotted each Spotify start)", options: lists.map((p) => [p.uri, p.name]) }], "Snapshot");
       if (!v) return;
       const changed = await snapshot(v.uri, lists.find((p) => p.uri === v.uri)?.name ?? v.uri);
+      if (changed === undefined) return;
       if (changed === null)
         return solstice.ui.toast(`${NAME}: not saved, snapshots would pass ${MAX_URIS} tracks in all. Stop watching a big playlist first.`);
       solstice.ui.toast(`${NAME}: ${changed ? "snapshot saved" : "no changes since the last snapshot"}`);
@@ -332,7 +348,7 @@
     let skipped = 0;
     for (const [uri, name] of watchedOptions()) {
       try {
-        if ((await snapshot(uri, name)) === null) skipped++;
+        if ((await snapshot(uri, name, true)) === null) skipped++;
       } catch (e) {
         console.warn(`[${NAME}] startup snapshot of ${name} failed`, e?.raw ?? e);
       }

@@ -67,10 +67,10 @@
             const who = document.createElement("span");
             who.textContent = person.name;
             const what = document.createElement("span");
-            what.textContent = ` · ${roles.join(", ")}`;
+            what.textContent = roles.length ? ` · ${roles.join(", ")}` : "";
             what.style.color = "var(--text-subdued,#a7a7a7)";
             b.append(who, what);
-            b.title = person.uri ? "Open artist page" : "Search Spotify for this name";
+            b.title = person.uri?.startsWith("spotify:artist:") ? "Open artist page" : "Search Spotify for this name";
             b.addEventListener("click", () => go(person, close));
             li.append(b);
             ul.append(li);

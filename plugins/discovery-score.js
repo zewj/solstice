@@ -21,7 +21,7 @@
       const freshT = !seenT.has(p.uri);
       seenT.add(p.uri);
       let freshA = false;
-      (p.artistUris?.length ? p.artistUris : p.artists || []).forEach((a) => {
+      (p.artists || []).map((name, i) => p.artistUris?.[i] || name).forEach((a) => {
         if (!seenA.has(a)) freshA = true;
         seenA.add(a);
       });

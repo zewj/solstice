@@ -287,20 +287,27 @@
       if (!tracks.length) return solstice.ui.toast(`${NAME}: Liked Songs is empty`);
       const from = v.from ? Number(v.from) : null;
       const to = v.to ? Number(v.to) : null;
-      if (from != null || to != null) await fillReleased(tracks);
       const artist = v.artist.trim().toLowerCase();
       const addedFrom = v.addedFrom ? Date.parse(`${v.addedFrom}T00:00:00`) : null;
       const addedTo = v.addedTo ? Date.parse(`${v.addedTo}T23:59:59.999`) : null;
-      const hits = tracks.filter(
+      // Cheap filters first: every remaining album may cost one getAlbum lookup.
+      const rest = tracks.filter(
         (t) =>
           (!artist || t.artists.some((a) => a.toLowerCase().includes(artist))) &&
-          (from == null || (t.released != null && year(t.released) >= from)) &&
-          (to == null || (t.released != null && year(t.released) <= to)) &&
           (v.explicit === "any" || t.explicit === (v.explicit === "yes")) &&
           (addedFrom == null || (t.addedAt != null && t.addedAt >= addedFrom)) &&
           (addedTo == null || (t.addedAt != null && t.addedAt <= addedTo)),
       );
-      if (!hits.length) return solstice.ui.toast(`${NAME}: no liked songs match; loosen a filter`);
+      const byYear = from != null || to != null;
+      if (byYear) await fillReleased(rest);
+      const hits = rest.filter(
+        (t) =>
+          !byYear ||
+          (t.released != null && (from == null || year(t.released) >= from) && (to == null || year(t.released) <= to)),
+      );
+      const undated = byYear ? rest.filter((t) => t.released == null).length : 0;
+      const leftOut = undated ? ` (${undated} left out: release date not found)` : "";
+      if (!hits.length) return solstice.ui.toast(`${NAME}: no liked songs match${leftOut}; loosen a filter`);
       const uris = hits.map((t) => t.uri);
       const act = (fn) => (close) => {
         close();
@@ -308,7 +315,7 @@
       };
       solstice.ui.dialog({
         title: `${hits.length} of ${tracks.length} liked songs`,
-        body: listBody("Matches:", hits.slice(0, 200).map(label).concat(hits.length > 200 ? [`…and ${hits.length - 200} more`] : [])),
+        body: listBody(`Matches${leftOut}:`, hits.slice(0, 200).map(label).concat(hits.length > 200 ? [`…and ${hits.length - 200} more`] : [])),
         buttons: [
           { label: "Cancel" },
           {

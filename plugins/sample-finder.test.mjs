@@ -28,6 +28,9 @@ assert.deepEqual(opened[0], ["https://www.whosampled.com/search/?q=Eric%20B.%20%
 item = { uri: "spotify:track:2", name: "Bitter Sweet Symphony (feat. Someone)", artists: [{ name: "The Verve" }] };
 await commands["sample-finder.copy"].run();
 assert.equal(copied[0], "https://www.whosampled.com/search/?q=The%20Verve%20Bitter%20Sweet%20Symphony");
+item = { uri: "spotify:local:a:b:c:1", name: "Song ft. Someone", artists: [{ name: "AC/DC" }] };
+await commands["sample-finder.copy"].run();
+assert.equal(copied[1], "https://www.whosampled.com/search/?q=AC%2FDC%20Song");
 item = undefined;
 commands["sample-finder.open"].run();
 assert.match(toasts.pop(), /nothing playing/);

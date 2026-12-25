@@ -40,12 +40,19 @@
 
   // text/plain keeps it a "simple" request (no CORS preflight); with no-cors the response can't be read.
   const post = (url, body, mode = "no-cors") =>
-    fetch(url, { method: "POST", mode, headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) });
+    fetch(url, { method: "POST", mode, headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
 
+  // One request at a time per URL: parallel ones can overtake each other, so a server could see "pause" before "start".
+  const queues = new Map();
   function send(event, s) {
     if (!store.get("events", { start: true, pause: true, resume: true })[event]) return;
-    for (const url of store.get("urls", []).filter((u) => !problem(u)))
-      post(url, payload(event, s)).catch((e) => console.warn(`[webhooks] ${host(url)}`, e));
+    const body = payload(event, s);
+    for (const url of new Set(store.get("urls", []).filter((u) => !problem(u)))) {
+      const next = (queues.get(url) ?? Promise.resolve())
+        .then(() => store.get("urls", []).includes(url) && post(url, body)) // the URL may be removed while the event waits
+        .catch((e) => console.warn(`[webhooks] ${host(url)}`, e));
+      queues.set(url, next);
+    }
   }
 
   // Re-injecting the file must not leave the old watcher running.
@@ -68,7 +75,8 @@
     try {
       const r = await post(url, sample, "cors");
       return `HTTP ${r.status}`;
-    } catch {
+    } catch (e) {
+      if (e?.name === "TimeoutError") return "no answer within 10 seconds";
       try {
         await post(url, sample);
         return "sent; the server doesn't allow reading its reply (CORS), so delivery can't be confirmed";
@@ -114,7 +122,7 @@
     status.style.cssText = "margin:12px 0 0;white-space:pre-wrap";
     body.append(label, set, note, status);
 
-    const read = () => area.value.split("\n").map((s) => s.trim()).filter(Boolean);
+    const read = () => [...new Set(area.value.split("\n").map((s) => s.trim()).filter(Boolean))];
     const bad = () => read().filter(problem).map((u) => `${host(u)}: ${problem(u)}`);
     solstice.ui.dialog({
       title: "Webhooks",

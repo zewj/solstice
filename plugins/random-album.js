@@ -231,11 +231,12 @@
   // --- end shared helpers ---
 
   // played: { [albumUri]: lastPlayedTs }; daily: { day, uri, name }
+  let lastAlbum;
   solstice.player.onChange((state) => {
     const album = state?.item?.album?.uri;
-    if (typeof album !== "string" || state.isPaused) return;
+    if (typeof album !== "string" || state.isPaused || album === lastAlbum) return;
+    lastAlbum = album;
     const played = store.get("played", {});
-    if (played[album]) return;
     played[album] = Date.now();
     // Keep the 500 most recent so this doesn't grow forever; older albums count as unplayed again.
     const recent = Object.entries(played).sort((a, b) => a[1] - b[1]).slice(-500);
@@ -251,7 +252,10 @@
 
   async function pick(unplayedOnly) {
     const albums = await listAlbums();
-    if (!albums.length) throw oops("find saved albums", albums);
+    if (!albums.length) {
+      solstice.ui.toast(`${NAME}: save some albums first`);
+      return null;
+    }
     const played = store.get("played", {});
     // history.js entries also carry albumUri, which covers plays from before this plugin was on.
     const plays = solstice.storage("history").get("plays", []);
@@ -263,6 +267,7 @@
   }
 
   async function play(album) {
+    if (!album) return;
     await solstice.player.play(album.uri);
     solstice.ui.toast(`${NAME}: ${album.name ?? album.uri}`);
   }
@@ -291,8 +296,12 @@
       let daily = store.get("daily", null);
       if (daily?.day !== day) {
         const a = await pick(true);
-        daily = { day, uri: a.uri, name: a.name };
-        save("daily", daily);
+        if (!a) return;
+        daily = store.get("daily", null); // a second press during the library read may have picked already
+        if (daily?.day !== day) {
+          daily = { day, uri: a.uri, name: a.name };
+          save("daily", daily);
+        }
       }
       await play(daily);
     }),
