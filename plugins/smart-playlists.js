@@ -292,12 +292,101 @@
     return uris.length;
   }
 
+  let busy = null; // rules being rebuilt; a second run at the same time could create a rule's playlist twice
   async function rebuildMany(rules) {
-    const liked = await readTracks(LIKED);
-    for (const r of rules) {
-      const n = await rebuild(r, liked);
-      if (n != null) solstice.ui.toast(`${NAME}: "${r.name}" has ${n} tracks`);
+    if (busy) return solstice.ui.toast(`${NAME}: a rebuild is still running, try again when it's done`);
+    busy = rules;
+    redraw();
+    try {
+      const liked = await readTracks(LIKED);
+      for (const r of rules) {
+        const n = await rebuild(r, liked);
+        if (n != null) solstice.ui.toast(`${NAME}: "${r.name}" has ${n} tracks`);
+      }
+    } finally {
+      busy = null;
+      redraw();
     }
+  }
+
+  function deleteRule(rule) {
+    if (!save("rules", store.get("rules", []).filter((r) => r.id !== rule.id))) return;
+    solstice.ui.toast(`${NAME}: deleted "${rule.name}"`);
+    redraw();
+  }
+
+  // --- list on the plugin's page ---
+  const lists = new Set();
+  const redraw = () => lists.forEach((draw) => draw());
+
+  function summary(r) {
+    const parts = [];
+    if (r.artistMode === "is") parts.push(`artist is ${r.artist.trim()}`);
+    if (r.artistMode === "contains") parts.push(`artist name contains ${r.artist.trim()}`);
+    if (r.after) parts.push(`liked after ${r.after}`);
+    if (r.minMin) parts.push(`longer than ${r.minMin} min`);
+    if (r.maxMin) parts.push(`shorter than ${r.maxMin} min`);
+    if (r.explicit === "only") parts.push("only explicit");
+    if (r.explicit === "none") parts.push("no explicit");
+    const text = parts.join(", ") || "all Liked Songs";
+    return text[0].toUpperCase() + text.slice(1);
+  }
+
+  function renderRules(box) {
+    box.tabIndex = -1;
+    const draw = () => {
+      const focused = box.contains(document.activeElement) ? document.activeElement : null;
+      const rules = store.get("rules", []);
+      if (!rules.length) {
+        const p = document.createElement("p");
+        p.textContent = "No smart playlists yet.";
+        p.style.cssText = "color:var(--text-subdued,#b3b3b3)";
+        box.replaceChildren(p);
+        if (focused) box.focus();
+        return;
+      }
+      const ul = document.createElement("ul");
+      ul.style.cssText = "margin:0;padding:0;list-style:none;display:grid;gap:16px";
+      let refocus = null;
+      for (const rule of rules) {
+        const li = document.createElement("li");
+        li.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px";
+        const text = document.createElement("div");
+        text.style.cssText = "flex:1 1 200px;min-width:0;overflow-wrap:anywhere";
+        const name = document.createElement("div");
+        name.textContent = rule.name;
+        const line = document.createElement("div");
+        line.textContent = summary(rule);
+        line.style.cssText = "font-size:13px;color:var(--text-subdued,#b3b3b3)";
+        text.append(name, line);
+        const add = (action, title, run) => {
+          const b = solstice.ui.button(title, false, safe(run));
+          b.setAttribute("aria-label", `${title} ${rule.name}`);
+          b.dataset.key = `${action} ${rule.id}`;
+          if (focused?.dataset.key === b.dataset.key) refocus = b;
+          return b;
+        };
+        const rebuildButton = add("rebuild", busy?.some((r) => r.id === rule.id) ? "Rebuilding…" : "Rebuild", async () => {
+          const now = store.get("rules", []).find((r) => r.id === rule.id);
+          if (now) await rebuildMany([now]);
+        });
+        if (busy) {
+          // Not `disabled`: that would drop the keyboard focus.
+          rebuildButton.setAttribute("aria-disabled", "true");
+          rebuildButton.style.opacity = "0.6";
+        }
+        const deleteButton = add("delete", "Delete", async () => {
+          if (await solstice.ui.confirm(`Delete "${rule.name}"?`, "Only the rule is deleted. The Spotify playlist stays.", "Delete")) deleteRule(rule);
+        });
+        li.append(text, rebuildButton, deleteButton);
+        ul.append(li);
+      }
+      box.replaceChildren(ul);
+      if (focused) (refocus ?? box).focus();
+    };
+    lists.add(draw);
+    draw();
+    return () => lists.delete(draw);
   }
 
   const pickRule = async (title, ok) => {
@@ -329,6 +418,7 @@
       const rule = { ...v, id: String(Date.now()), name: v.name.trim() || "Smart playlist", target: null };
       if (rule.artistMode !== "any" && !rule.artist.trim()) return solstice.ui.toast(`${NAME}: enter an artist name`);
       if (!save("rules", [...store.get("rules", []), rule])) return;
+      redraw();
       await rebuildMany([rule]);
     }),
   });
@@ -360,7 +450,14 @@
     keywords: "remove forget",
     run: safe(async () => {
       const rule = await pickRule("Delete a rule (the Spotify playlist stays)", "Delete");
-      if (rule && save("rules", store.get("rules", []).filter((r) => r.id !== rule.id))) solstice.ui.toast(`${NAME}: deleted "${rule.name}"`);
+      if (rule) deleteRule(rule);
     }),
+  });
+
+  solstice.settings?.register?.({
+    file: "smart-playlists.js",
+    title: "Your smart playlists",
+    render: renderRules,
+    hideCommands: ["smart-playlists.rebuild-one", "smart-playlists.delete"],
   });
 })();

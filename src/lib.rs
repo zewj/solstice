@@ -9,6 +9,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub type Res<T> = Result<T, Box<dyn Error>>;
 
 pub mod bridge;
+mod themes;
 mod win;
 
 const LOADER: &str = include_str!("../dist/solstice.js");
@@ -24,9 +25,19 @@ pub fn default_spa() -> Res<PathBuf> {
     Ok(env_dir("APPDATA")?.join(r"Spotify\Apps\xpui.spa"))
 }
 
-/// The user's themes and extensions: every *.css and *.js here is loaded into Spotify.
+/// The user's plugins: every *.js here is loaded into Spotify, and every *.css that `themes_dir` has no file for.
 pub fn ext_dir() -> Res<PathBuf> {
     Ok(env_dir("APPDATA")?.join(r"solstice\extensions"))
+}
+
+/// The user's themes: every *.css here is loaded into Spotify.
+pub fn themes_dir() -> Res<PathBuf> {
+    Ok(themes_of(&ext_dir()?))
+}
+
+/// The themes folder is always the one next to the extensions folder.
+fn themes_of(ext: &Path) -> PathBuf {
+    ext.with_file_name("themes")
 }
 
 /// Where Solstice keeps its installed exes and logs.
@@ -216,7 +227,9 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
     let _ = fs::write(home.join("watch.pid"), std::process::id().to_string());
     log(&home, &format!("watcher started, version {}, watching {}", env!("CARGO_PKG_VERSION"), spa.display()));
     let hotkeys = ext.parent().unwrap_or(ext).join("hotkeys.txt");
-    let bridge_line = match bridge::start(hotkeys) {
+    let dirs = themes::Folders { themes: themes_of(ext), plugins: ext.into() };
+    let _ = fs::create_dir_all(&dirs.themes).and_then(|_| fs::create_dir_all(&dirs.plugins));
+    let bridge_line = match bridge::start(hotkeys, dirs) {
         Ok(cfg) => bridge::page_line(&cfg),
         Err(e) => {
             log(&home, &format!("bridge not started: {e}"));
@@ -227,6 +240,7 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
     // After a failure, wait for the spa or the extensions to change (or RETRY_FAILED) instead of rewriting 12 MB every 10 s.
     let mut failed_on = None;
     let mut last_ok = None;
+    let mut css = CssQuiet { seen: inputs(spa, ext, &bridge_line).1, changed: None };
     let mut changes = win::DirWatch::new(spa);
     let mut wait = Duration::ZERO; // an update may have landed while no watcher ran
     loop {
@@ -236,7 +250,8 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         if retry_blocked(failed_on, inputs) {
             continue;
         }
-        let result = watch_tick(spa, ext, &bridge_line, &mut last_ok);
+        let hold_css = css.fresh(inputs.1, Instant::now()) && !win::pids_of(SPOTIFY_EXE).is_empty();
+        let result = watch_tick(spa, ext, &bridge_line, hold_css, &mut last_ok);
         failed_on = result.is_err().then(|| (inputs, Instant::now()));
         match result {
             Ok(Tick::Applied { updated, skipped }) => {
@@ -258,6 +273,26 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
             }
             Err(_) => {} // same error as last time, don't flood the log
         }
+    }
+}
+
+/// While Spotify runs, its page applies *.css changes by itself, so the 13 MB spa is only rewritten after this long
+/// without another one.
+const CSS_SETTLE: Duration = Duration::from_secs(30);
+
+struct CssQuiet {
+    seen: u64,
+    changed: Option<Instant>,
+}
+
+impl CssQuiet {
+    /// Whether the *.css files changed less than CSS_SETTLE ago.
+    fn fresh(&mut self, css: u64, now: Instant) -> bool {
+        if css != self.seen {
+            self.seen = css;
+            self.changed = Some(now);
+        }
+        self.changed.is_some_and(|t| now.duration_since(t) < CSS_SETTLE)
     }
 }
 
@@ -291,26 +326,32 @@ fn still_running(before: &[u32], now: &[u32]) -> bool {
 /// A failed patch is retried this long after the last try even when nothing changed.
 const RETRY_FAILED: Duration = Duration::from_secs(300);
 
-fn retry_blocked(failed_on: Option<(u64, Instant)>, inputs: u64) -> bool {
+fn retry_blocked<T: PartialEq>(failed_on: Option<(T, Instant)>, inputs: T) -> bool {
     failed_on.is_some_and(|(i, at)| i == inputs && at.elapsed() < RETRY_FAILED)
 }
 
-/// Cheap fingerprint of what a tick depends on: the spa's and every extension's name, length and mtime, and the bridge line.
+/// Cheap fingerprints of what a tick depends on: name, length and mtime of the spa and every user file, and the bridge
+/// line. The second one covers the *.css files, the first everything else.
 /// Length catches a file copied over another (which keeps the old mtime).
 /// shortcut: a same-length, same-mtime swap is missed until the next real change; hash contents if that ever matters.
-fn inputs(spa: &Path, ext: &Path, bridge_line: &str) -> u64 {
+fn inputs(spa: &Path, ext: &Path, bridge_line: &str) -> (u64, u64) {
     use std::hash::{Hash, Hasher};
     let meta = |p: &Path| fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
     let mut files: Vec<_> = fs::read_dir(ext)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().ends_with(".css"))
         .map(|e| (e.file_name(), meta(&e.path())))
         .collect();
     files.sort();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (meta(spa), files, bridge_line).hash(&mut h);
-    h.finish()
+    let hash = |v: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        v(&mut h);
+        h.finish()
+    };
+    let css = (themes::css_stamp(&themes_of(ext)), themes::css_stamp(ext));
+    (hash(&|h| (meta(spa), &files, bridge_line).hash(h)), hash(&|h| css.hash(h)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -341,9 +382,11 @@ fn settled(spa: &Path) -> bool {
 }
 
 /// `last_ok` remembers the inputs of the last tick that found the spa up to date, so idle ticks skip the zip reads.
-fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, last_ok: &mut Option<u64>) -> Res<Tick> {
+/// With `hold_css`, a spa that is only behind on *.css files is left for a later tick.
+fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, hold_css: bool, last_ok: &mut Option<(u64, u64)>) -> Res<Tick> {
     let before = stamp(spa);
-    if before.is_none() || *last_ok == Some(inputs(spa, ext, bridge_line)) {
+    let (other, css) = inputs(spa, ext, bridge_line);
+    if before.is_none() || last_ok.is_some_and(|(o, c)| o == other && (c == css || hold_css)) {
         return Ok(Tick::UpToDate);
     }
     if !settled(spa) {
@@ -388,27 +431,45 @@ fn bundled_files(spa: &Path) -> Res<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-/// The user's *.css and *.js files sorted by name, plus the names skipped as unsafe.
+/// Names go into JS strings, HTML and URLs, so only characters that can't break out of them.
+fn safe_name(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// The user's files sorted by name, with their contents, plus the names skipped as unsafe.
 fn user_files(ext: &Path) -> Res<(Vec<(String, Vec<u8>)>, Vec<String>)> {
-    let dir = match fs::read_dir(ext) {
-        Ok(dir) => dir,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], vec![])),
-        // Not "no files": that would re-patch Spotify without the user's extensions.
-        Err(e) => return Err(format!("can't read {}: {e}", ext.display()).into()),
-    };
-    let (mut out, mut skipped) = (vec![], vec![]);
-    for entry in dir {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.ends_with(".css") || name.ends_with(".js")) || !entry.file_type()?.is_file() {
-            continue;
+    let (entries, skipped) = user_entries(ext, &themes_of(ext))?;
+    let files = entries.into_iter().map(|(name, path)| Ok((name, fs::read(path)?))).collect::<Res<_>>()?;
+    Ok((files, skipped))
+}
+
+type Entries = Vec<(String, PathBuf)>;
+
+/// The *.css files in `themes`, and the *.js and *.css files in `ext` whose name `themes` doesn't have, sorted by name.
+/// Links and folders don't count. Second: the names skipped as unsafe.
+fn user_entries(ext: &Path, themes: &Path) -> Res<(Entries, Vec<String>)> {
+    let (mut out, mut skipped): (Entries, _) = (vec![], vec![]);
+    for (folder, kinds) in [(themes, &[".css"][..]), (ext, &[".css", ".js"][..])] {
+        let dir = match fs::read_dir(folder) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Not "no files": that would re-patch Spotify without the user's extensions.
+            Err(e) => return Err(format!("can't read {}: {e}", folder.display()).into()),
+        };
+        let mut found = vec![];
+        for entry in dir {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !kinds.iter().any(|k| name.ends_with(k)) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            if !safe_name(&name) {
+                skipped.push(name);
+            } else if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                found.push((name, entry.path()));
+            }
         }
-        // Names go into HTML attributes, so only allow characters that can't break out of them.
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            skipped.push(name);
-            continue;
-        }
-        out.push((name, fs::read(entry.path())?));
+        out.append(&mut found);
     }
     out.sort();
     Ok((out, skipped))
@@ -566,7 +627,7 @@ mod tests {
     fn test_watch_tick_future_mtime_counts_as_settled() {
         let (dir, spa) = fake_spa("future");
         set_age(&spa, -3600);
-        assert!(applied(watch_tick(&spa, &dir.join("ext"), BR, &mut None)));
+        assert!(applied(watch_tick(&spa, &dir.join("ext"), BR, false, &mut None)));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -576,15 +637,15 @@ mod tests {
         let ext = dir.join("ext");
         let mut last_ok = None;
         set_age(&spa, 60);
-        assert!(applied(watch_tick(&spa, &ext, BR, &mut last_ok)));
+        assert!(applied(watch_tick(&spa, &ext, BR, false, &mut last_ok)));
         set_age(&spa, 60);
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap(), Tick::UpToDate);
+        assert_eq!(watch_tick(&spa, &ext, BR, false, &mut last_ok).unwrap(), Tick::UpToDate);
         // Same length and mtime: the memo must answer without opening the zip.
         let len = fs::metadata(&spa).unwrap().len() as usize;
         let mtime = fs::metadata(&spa).unwrap().modified().unwrap();
         fs::write(&spa, vec![0u8; len]).unwrap();
         File::options().write(true).open(&spa).unwrap().set_modified(mtime).unwrap();
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap(), Tick::UpToDate);
+        assert_eq!(watch_tick(&spa, &ext, BR, false, &mut last_ok).unwrap(), Tick::UpToDate);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -667,7 +728,7 @@ mod tests {
         let start = Instant::now();
         loop {
             changes.wait(wait);
-            match watch_tick(spa, ext, BR, &mut last_ok).unwrap() {
+            match watch_tick(spa, ext, BR, false, &mut last_ok).unwrap() {
                 Tick::Applied { .. } => return,
                 Tick::Busy => wait = BUSY_POLL,
                 Tick::UpToDate => wait = POLL,
@@ -714,12 +775,57 @@ mod tests {
         let (dir, spa) = fake_spa("half");
         let half = fs::read(&spa).unwrap()[..60].to_vec();
         fs::write(&spa, &half).unwrap();
-        assert_eq!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).unwrap(), Tick::Busy);
+        assert_eq!(watch_tick(&spa, &dir.join("ext"), BR, false, &mut None).unwrap(), Tick::Busy);
         set_age(&spa, 60);
-        assert!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).is_err());
+        assert!(watch_tick(&spa, &dir.join("ext"), BR, false, &mut None).is_err());
         assert_eq!(fs::read(&spa).unwrap(), half);
         assert!(!backup_of(&spa).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn theme_edits_wait_but_scripts_and_updates_do_not() {
+        let (dir, spa) = fake_spa("hold");
+        let (ext, themes) = (dir.join("ext"), dir.join("themes"));
+        let update = fs::read(&spa).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        fs::create_dir_all(&themes).unwrap();
+        fs::write(ext.join("a.css"), "plugin folder").unwrap();
+        fs::write(themes.join("a.css"), "1").unwrap();
+        let mut last_ok = None;
+        let mut tick = |hold| watch_tick(&spa, &ext, BR, hold, &mut last_ok).unwrap();
+        assert_eq!(tick(true), Tick::Applied { updated: true, skipped: vec![] }, "not patched yet: never held");
+        assert_eq!(tick(true), Tick::UpToDate);
+        assert_eq!(bundled_files(&spa).unwrap(), [("a.css".to_string(), b"1".to_vec())], "themes wins");
+
+        fs::write(themes.join("a.css"), "22").unwrap();
+        assert_eq!(tick(true), Tick::UpToDate);
+        assert_eq!(bundled_files(&spa).unwrap()[0].1, b"1", "held back");
+        assert_eq!(tick(false), Tick::Applied { updated: false, skipped: vec![] }, "settled, and not a Spotify update");
+        assert_eq!(bundled_files(&spa).unwrap()[0].1, b"22");
+        assert_eq!(tick(true), Tick::UpToDate);
+
+        fs::write(themes.join("a.css"), "333").unwrap();
+        fs::write(ext.join("p.js"), "1").unwrap();
+        assert_eq!(tick(true), Tick::Applied { updated: false, skipped: vec![] }, "a script doesn't wait");
+        assert_eq!(tick(true), Tick::UpToDate);
+        fs::write(themes.join("a.css"), "4444").unwrap();
+        fs::write(&spa, &update).unwrap();
+        assert_eq!(tick(true), Tick::Applied { updated: true, skipped: vec![] }, "nor does a Spotify update");
+        assert_eq!(bundled_files(&spa).unwrap()[0].1, b"4444");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn css_is_fresh_until_it_stays_quiet() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut q = CssQuiet { seen: 1, changed: None };
+        assert!(!q.fresh(1, at(0)), "unchanged since the watcher started");
+        assert!(q.fresh(2, at(10)));
+        assert!(q.fresh(3, at(35)), "another save starts over");
+        assert!(q.fresh(3, at(64)));
+        assert!(!q.fresh(3, at(65)));
     }
 
     #[test]
@@ -793,23 +899,23 @@ mod tests {
         restore(&spa).unwrap(); // no-op when not patched
 
         // Watcher: an unpatched spa gets patched once.
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Tick::Applied { updated: true, skipped: vec![] });
+        assert_eq!(watch_tick(&spa, &ext, BR, false, &mut None).unwrap(), Tick::Applied { updated: true, skipped: vec![] });
         assert!(is_patched(&spa).unwrap());
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap() == Tick::UpToDate, "already patched");
+        assert!(watch_tick(&spa, &ext, BR, false, &mut None).unwrap() == Tick::UpToDate, "already patched");
         assert!(manifest(&spa).unwrap().contains(BR));
         let br2 = "window.solsticeBridge={port:2,token:\"u\"};\n";
-        assert!(applied(watch_tick(&spa, &ext, br2, &mut None)), "a new bridge port or token must re-patch");
+        assert!(applied(watch_tick(&spa, &ext, br2, false, &mut None)), "a new bridge port or token must re-patch");
         assert!(manifest(&spa).unwrap().contains(br2) && !manifest(&spa).unwrap().contains(BR));
         age(&spa);
-        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR, &mut None).unwrap() == Tick::UpToDate);
+        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR, false, &mut None).unwrap() == Tick::UpToDate);
 
         // User files: loaded after the loader, in name order; a change triggers a re-apply.
         fs::create_dir_all(&ext).unwrap();
         fs::write(ext.join("b.js"), "1").unwrap();
         fs::write(ext.join("a.css"), "body{}").unwrap();
         fs::write(ext.join("notes.txt"), "ignored").unwrap();
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Tick::Applied { updated: false, skipped: vec![] }, "extension change must re-apply");
+        assert_eq!(watch_tick(&spa, &ext, BR, false, &mut None).unwrap(), Tick::Applied { updated: false, skipped: vec![] }, "extension change must re-apply");
         let entries = read_all(&spa);
         let html = String::from_utf8_lossy(&entries[1].1).into_owned();
         assert_eq!(html, format!("<body>{ANCHOR}{TAG}</body>"));
@@ -826,11 +932,11 @@ mod tests {
         }
         set_age(&ext.join("b.js"), -3600);
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap() == Tick::UpToDate, "future timestamps must not loop");
+        assert!(watch_tick(&spa, &ext, BR, false, &mut None).unwrap() == Tick::UpToDate, "future timestamps must not loop");
         fs::write(ext.join("a.css"), "body{color:red}").unwrap();
         set_age(&ext.join("a.css"), 3600); // copied-over file keeping an old time
         set_age(&ext.join(""), 3600);
-        assert!(applied(watch_tick(&spa, &ext, BR, &mut None)), "new content must re-apply even with an old mtime");
+        assert!(applied(watch_tick(&spa, &ext, BR, false, &mut None)), "new content must re-apply even with an old mtime");
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
 

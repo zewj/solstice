@@ -26,7 +26,7 @@ vm.runInNewContext(readFileSync(new URL("./volume-per-track.js", import.meta.url
     ui: { toast: () => {} },
   },
 });
-const settle = () => new Promise((r) => setTimeout(r));
+const settle = () => new Promise((r) => setImmediate(r)); // after every pending promise; setTimeout costs up to 15 ms a call on Windows
 await settle();
 const play = async (...uris) => {
   for (const uri of uris) onChange({ item: { uri } });

@@ -16,6 +16,29 @@
   const PAGE = 50;
   const GIVE_UP = 10; // failures in a row before the remaining artists aren't asked (rate limit, or Spotify changed)
 
+  const clampDays = (v) => Math.min(KEEP, Math.max(1, Math.round(Number(v) || 30)));
+  const savedDays = () => clampDays(store.get("days", 30));
+  const saveDays = (n) => store.set("days", n);
+  const page = solstice.settings?.register?.({
+    file: "new-release-tracker.js",
+    fields: [
+      {
+        type: "number",
+        label: "Days to look back",
+        help: "Used the next time the feed opens.",
+        min: 1,
+        max: KEEP,
+        step: 1,
+        unit: "days",
+        get: savedDays,
+        set(n) {
+          if (!Number.isInteger(n) || n < 1 || n > KEEP) throw new Error(`Enter a whole number of days from 1 to ${KEEP}.`);
+          saveDays(n);
+        },
+      },
+    ],
+  });
+
   // Same guards as random-album's readAll: unexpected shape throws, an ignored offset stops the loop.
   async function readAll(fetchPage, what) {
     const out = [];
@@ -205,7 +228,7 @@
     title: "New releases: show feed",
     keywords: "new releases albums singles followed artists feed radar",
     run() {
-      const days = Object.assign(document.createElement("input"), { type: "number", min: 1, max: KEEP, value: store.get("days", 30) });
+      const days = Object.assign(document.createElement("input"), { type: "number", min: 1, max: KEEP, value: savedDays() });
       days.style.cssText =
         "width:80px;padding:6px 8px;border-radius:6px;border:1px solid var(--essential-subdued,#7c7c7c);background:transparent;color:inherit;font:inherit";
       const label = document.createElement("label");
@@ -233,13 +256,14 @@
         }
         let done;
         busy = new Promise((r) => (done = r));
-        const n = Math.min(KEEP, Math.max(1, Math.round(Number(days.value) || 30)));
+        const n = clampDays(days.value);
         days.value = n;
         list.replaceChildren();
         status.textContent = "Reading the artists you follow…";
         try {
           try {
-            store.set("days", n);
+            saveDays(n);
+            page?.refresh();
           } catch (e) {
             console.warn(`[${NAME}] range not saved`, e); // storage full: still show the feed
           }

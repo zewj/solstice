@@ -10,6 +10,44 @@
     return n;
   };
 
+  let redrawPage = null; // set while the plugin's page is open
+
+  /** Fills `list` with the saved queues, newest first. `onEmpty` runs after the last one is deleted. */
+  function fill(list, onRestore, onEmpty) {
+    const queues = store.get("queues", {});
+    const names = Object.keys(queues).sort((a, b) => queues[b].at - queues[a].at);
+    list.style.cssText = "list-style:none;margin:0;padding:0;display:grid;gap:8px";
+    list.replaceChildren();
+    names.forEach((name, i) => {
+      const label = el("span", { textContent: `${name} · ${queues[name].uris.length} tracks` });
+      label.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      const row = el(
+        "li",
+        {},
+        label,
+        solstice.ui.button("Restore", true, () => {
+          onRestore();
+          Promise.resolve(solstice.player.queue(...queues[name].uris))
+            .then(() => toast(`queued "${name}"`))
+            .catch((e) => toast(`restore failed: ${e?.message ?? e}`));
+        }),
+        solstice.ui.button("Delete", false, async () => {
+          if (!(await solstice.ui.confirm("Delete saved queue?", `"${name}" will be removed.`, "Delete"))) return;
+          const all = store.get("queues", {});
+          delete all[name];
+          store.set("queues", all);
+          redrawPage?.();
+          fill(list, onRestore, onEmpty);
+          const next = list.children[Math.min(i, list.children.length - 1)];
+          if (next) next.querySelector("button").focus();
+          else onEmpty();
+        }),
+      );
+      row.style.cssText = "display:flex;gap:8px;align-items:center";
+      list.append(row);
+    });
+  }
+
   async function save(name) {
     if (Object.hasOwn(store.get("queues", {}), name) &&
       !(await solstice.ui.confirm("Replace saved queue?", `A queue named "${name}" is already saved. Replace it?`, "Replace"))) return;
@@ -24,6 +62,7 @@
       .filter((u) => /^spotify:(track|episode|local):/.test(u ?? ""));
     if (!uris.length) return toast("nothing to save");
     store.set("queues", { ...store.get("queues", {}), [name]: { at: Date.now(), uris } });
+    redrawPage?.();
     toast(`saved "${name}" (${uris.length} tracks)`);
   }
 
@@ -57,39 +96,30 @@
     title: "Queue Saver: saved queues",
     keywords: "restore load",
     run() {
-      const queues = store.get("queues", {});
-      const names = Object.keys(queues).sort((a, b) => queues[b].at - queues[a].at);
-      if (!names.length) return toast("nothing saved yet");
+      if (!Object.keys(store.get("queues", {})).length) return toast("nothing saved yet");
       const list = el("ul");
-      list.style.cssText = "list-style:none;margin:0;padding:0;display:grid;gap:8px";
       const { close } = solstice.ui.dialog({ title: "Saved queues", body: list });
-      for (const name of names) {
-        const label = el("span", { textContent: `${name} · ${queues[name].uris.length} tracks` });
-        label.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-        const row = el(
-          "li",
-          {},
-          label,
-          solstice.ui.button("Restore", true, () => {
-            close();
-            Promise.resolve(solstice.player.queue(...queues[name].uris))
-              .then(() => toast(`queued "${name}"`))
-              .catch((e) => toast(`restore failed: ${e?.message ?? e}`));
-          }),
-          solstice.ui.button("Delete", false, async () => {
-            if (!(await solstice.ui.confirm("Delete saved queue?", `"${name}" will be removed.`, "Delete"))) return;
-            const all = store.get("queues", {});
-            delete all[name];
-            store.set("queues", all);
-            const next = row.nextElementSibling ?? row.previousElementSibling;
-            row.remove();
-            if (next) next.querySelector("button").focus();
-            else close();
-          }),
-        );
-        row.style.cssText = "display:flex;gap:8px;align-items:center";
-        list.append(row);
-      }
+      fill(list, close, close);
     },
+  });
+
+  solstice.settings?.register?.({
+    file: "queue-saver.js",
+    title: "Saved queues",
+    render(container) {
+      const list = el("ul");
+      const empty = el("p", { textContent: "Nothing saved yet.", tabIndex: -1 });
+      const draw = () => {
+        fill(list, () => {}, () => empty.focus());
+        empty.hidden = list.children.length > 0;
+      };
+      container.append(list, empty);
+      redrawPage = draw;
+      draw();
+      return () => {
+        if (redrawPage === draw) redrawPage = null;
+      };
+    },
+    hideCommands: ["queue-saver.list"],
   });
 })();

@@ -21,6 +21,18 @@
   }
 
   let lastUri = null;
+  let page; // this plugin's settings on the Solstice page
+  /** Every change goes through here. Throws a message for the user when the limits can't work together. */
+  function save(patch) {
+    const r = { ...rules(), ...patch };
+    if ("minSec" in patch || "maxSec" in patch) {
+      if (![r.minSec, r.maxSec].every((n) => Number.isFinite(n) && n >= 0)) throw new Error("Enter 0 or more seconds.");
+      if (r.minSec && r.maxSec && r.maxSec < r.minSec) throw new Error("The longest length can't be below the shortest: every track would be skipped.");
+    }
+    store.set("rules", r);
+    lastUri = null; // re-check the current track against the new rules on the next change
+    page?.refresh?.();
+  }
   let streak = 0; // consecutive skips; stops a match-everything rule from burning through the whole playlist
   solstice.player.onChange((s) => {
     try {
@@ -46,9 +58,9 @@
     id: "auto-skip-filter.toggle",
     title: "Auto-Skip Filter: turn on/off",
     run() {
-      const r = rules();
-      store.set("rules", { ...r, on: !r.on });
-      toast(r.on ? "off" : "on");
+      const on = !rules().on;
+      save({ on });
+      toast(on ? "on" : "off");
     },
   });
 
@@ -86,15 +98,17 @@
             label: "Save",
             primary: true,
             onClick(close) {
-              store.set("rules", {
-                on: rules().on,
-                title: title.value,
-                artist: artist.value,
-                explicit: explicit.checked,
-                minSec: Math.max(0, Number(min.value) || 0),
-                maxSec: Math.max(0, Number(max.value) || 0),
-              });
-              lastUri = null; // re-check the current track against the new rules on the next change
+              try {
+                save({
+                  title: title.value,
+                  artist: artist.value,
+                  explicit: explicit.checked,
+                  minSec: Math.max(0, Number(min.value) || 0),
+                  maxSec: Math.max(0, Number(max.value) || 0),
+                });
+              } catch (e) {
+                return toast(`not saved. ${e.message}`);
+              }
               close();
               toast(`rules saved, filter ${rules().on ? "on" : "off"}`);
             },
@@ -103,5 +117,20 @@
       });
       title.focus();
     },
+  });
+
+  const field = (key, type, label, more) => ({ type, label, ...more, get: () => rules()[key], set: (v) => save({ [key]: v }) });
+  const keywords = { placeholder: "remix, live", help: "Separate with commas. A match anywhere in the text counts." };
+  page = solstice.settings?.register?.({
+    file: "auto-skip-filter.js",
+    fields: [
+      field("on", "toggle", "Skip matching tracks"),
+      field("title", "text", "Title keywords", keywords),
+      field("artist", "text", "Artist keywords", { help: "Separate with commas." }),
+      field("explicit", "toggle", "Skip explicit tracks"),
+      field("minSec", "number", "Skip tracks shorter than", { min: 0, unit: "seconds", help: "0 turns this off." }),
+      field("maxSec", "number", "Skip tracks longer than", { min: 0, unit: "seconds", help: "0 turns this off." }),
+    ],
+    hideCommands: ["auto-skip-filter.toggle", "auto-skip-filter.edit"],
   });
 })();

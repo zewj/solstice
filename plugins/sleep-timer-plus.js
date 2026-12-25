@@ -1,4 +1,4 @@
-// Sleep Timer+: pause after N minutes (fading the volume out over the last minute), after N songs, or when
+// Sleep Timer+: pause after N minutes (fading the volume out over the last minute, or as set on its page), after N songs, or when
 // the current album ends; volume goes back to where it was. Palette: "Sleep Timer+: stop in N minutes",
 // "Sleep Timer+: stop after N songs", "Sleep Timer+: stop at end of album", "Sleep Timer+: cancel".
 (async () => {
@@ -6,8 +6,12 @@
   const store = solstice.storage("sleep-timer-plus");
   const toast = (t) => solstice.ui.toast(`Sleep Timer+: ${t}`);
   const setVol = (v) => solstice.playback.setVolume(Math.min(1, Math.max(0, v)));
-  const FADE_MS = 60000;
-  let mode = null; // {kind:"time", end} | {kind:"songs", left} | {kind:"album", album, heard}; the last two also keep {last, played}
+  const fadeOk = (n) => Number.isInteger(n) && n >= 0 && n <= 120; // volume-per-track waits at most 150 s for a fade to end
+  const fadeSec = () => {
+    const n = store.get("fadeSec", 60);
+    return fadeOk(n) ? n : 60;
+  };
+  let mode = null; // {kind:"time", end, fade} | {kind:"songs", left} | {kind:"album", album, heard}; the last two also keep {last, played}
   let timer = null;
 
   // Pause (if asked) and put the pre-fade volume back. The volume is kept in storage so a reload mid-fade restores it too.
@@ -33,7 +37,7 @@
     if (m?.kind !== "time") return;
     const left = mode.end - Date.now();
     if (left <= 0) return stop("paused, good night");
-    if (left > FADE_MS || mode.noFade) return;
+    if (left > m.fade || mode.noFade) return;
     let orig = store.get("restoreVolume", null);
     if (orig == null) {
       orig = Number(await solstice.playback.getVolume());
@@ -45,7 +49,7 @@
       }
       store.set("restoreVolume", orig);
     }
-    await setVol((orig * left) / FADE_MS);
+    await setVol((orig * left) / m.fade);
   }
 
   // Songs and album modes. Polls the position because onChange never reports a track that repeats itself.
@@ -113,7 +117,9 @@
     keywords: "sleep fade",
     run: () =>
       ask("Stop in how many minutes?", "Minutes", 30, (n) => {
-        startTimer({ kind: "time", end: Date.now() + n * 60000 }, tick, 1000);
+        // Fixed at the start: changing it mid-fade, or fading longer than the timer runs, would make the volume jump.
+        const fade = Math.min(fadeSec(), n * 60) * 1000;
+        startTimer({ kind: "time", end: Date.now() + n * 60000, fade }, tick, 1000);
         toast(`pausing in ${n} min`);
       }),
   });
@@ -146,5 +152,25 @@
     id: "sleep-timer-plus.cancel",
     title: "Sleep Timer+: cancel",
     run: () => (mode ? stop("cancelled", false) : toast("no timer running")),
+  });
+
+  solstice.settings?.register?.({
+    file: "sleep-timer-plus.js",
+    fields: [
+      {
+        type: "number",
+        label: "Fade out over",
+        help: "Only for the timer in minutes. 0 means no fade. Applies from the next timer you start.",
+        min: 0,
+        max: 120,
+        step: 1,
+        unit: "seconds",
+        get: fadeSec,
+        set(n) {
+          if (!fadeOk(n)) throw new Error("Enter a whole number from 0 to 120.");
+          store.set("fadeSec", n);
+        },
+      },
+    ],
   });
 })();

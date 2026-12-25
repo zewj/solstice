@@ -40,16 +40,16 @@ async function load(file, stored, document, extra = {}) {
   assert.equal(html[2].textContent, "b{}");
 }
 
-// Hide UI: hides Spotify's Podcasts chip, not a Solstice dialog button with the same text (a profile named "Podcasts").
+// Hide UI: hides Spotify's Podcasts chip, not a button with the same text in a Solstice dialog or on the Solstice page.
 {
-  const button = (inDialog) => ({ textContent: "Podcasts", closest: (s) => (inDialog && s === "dialog.sol" ? {} : null), setAttribute() { this.hidden = true; } });
-  const chip = button(false), profile = button(true);
-  await load("./hide-ui.js", { groups: ["podcasts"] }, {
+  const button = (text, inside) => ({ textContent: text, closest: (s) => (s.split(", ").includes(inside) ? {} : null), setAttribute() { this.hidden = true; } });
+  const buttons = ["Podcasts", "Audiobooks"].flatMap((t) => [button(t), button(t, "dialog.sol"), button(t, "[data-solstice-page]")]);
+  await load("./hide-ui.js", { groups: ["podcasts", "audiobooks"] }, {
     createElement: () => ({}),
     getElementById: () => null,
-    querySelectorAll: (s) => (s.startsWith("button") ? [chip, profile] : []),
+    querySelectorAll: (s) => (s.startsWith("button") ? buttons : []),
     body: { appendChild() {} },
   }, { MutationObserver: class { observe() {} } });
-  assert.deepEqual([chip.hidden, profile.hidden], [true, undefined]);
+  assert.deepEqual(buttons.map((b) => !!b.hidden), [true, false, false, true, false, false]);
 }
 console.log("theme-hide: ok");

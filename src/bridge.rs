@@ -2,7 +2,8 @@
 //! Spotify page long-polls (`GET /events`) and runs; the page posts now-playing back for OBS.
 //! Any website can reach 127.0.0.1, so every request needs the token and an Origin of Spotify's page (or none).
 
-use crate::{home, log, Res};
+use crate::themes::{self, Folders};
+use crate::{home, log, win, Res};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,6 +17,8 @@ pub const VERBS: [&str; 5] = ["play", "pause", "toggle", "next", "prev"];
 const SPOTIFY_ORIGIN: &str = "https://xpui.app.spotify.com";
 const MAX_HEAD: usize = 8 * 1024;
 const MAX_BODY: usize = 16 * 1024;
+const MAX_THEME_BODY: usize = 1024 * 1024;
+const THEMES_CHANGED: &str = "themes-changed";
 const MAX_CONNECTIONS: usize = 16;
 const POLL_HOLD: Duration = Duration::from_secs(25);
 /// The page counts as connected this long after its last poll; commands for a closed Spotify are refused, not queued.
@@ -171,7 +174,8 @@ fn read_request(r: &mut impl BufRead) -> Result<Request, u16> {
         Some(v) => v.parse().map_err(|_| 400u16)?,
         None => 0,
     };
-    if len > MAX_BODY {
+    let max = if (req.method.as_str(), req.path.as_str()) == ("POST", "/themes") { MAX_THEME_BODY } else { MAX_BODY };
+    if len > max {
         return Err(413);
     }
     req.body = vec![0; len];
@@ -227,7 +231,7 @@ fn form_decode(body: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn json_str(s: &str) -> String {
+pub(crate) fn json_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -256,6 +260,8 @@ struct State {
     obs_blank: bool,
     /// The page's last now-playing post (it only posts changes, so a returning page may not post again).
     posted: Vec<u8>,
+    /// A flag, not a queue entry: many saves collapse into one event and never take a hotkey's place.
+    themes_changed: bool,
 }
 
 fn page_alive(st: &State) -> bool {
@@ -268,9 +274,30 @@ pub struct Bridge {
     state: Mutex<State>,
     wake: Condvar,
     active: AtomicUsize,
+    dirs: Folders,
+    /// Shows a folder in Explorer; replaced in tests.
+    open: fn(&Path) -> bool,
 }
 
 impl Bridge {
+    /// Tell the page that a *.css file changed. A closed Spotify reads them all when it starts.
+    fn themes_changed(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if page_alive(&st) {
+            st.themes_changed = true;
+            self.wake.notify_all();
+        }
+    }
+
+    fn open(&self, body: &[u8]) -> (u16, String) {
+        let Some(dir) = themes::folder_of(&self.dirs, body) else { return (400, "unknown folder".into()) };
+        match fs::create_dir_all(dir) {
+            Ok(()) if (self.open)(dir) => (204, String::new()),
+            Ok(()) => (500, "Windows couldn't open the folder".into()),
+            Err(e) => (500, e.to_string()),
+        }
+    }
+
     /// Queue a command for the page. Fails when no Spotify page has polled recently.
     pub fn send(&self, verb: &str) -> Result<(), &'static str> {
         let verb = *VERBS.iter().find(|v| **v == verb).ok_or("unknown command")?;
@@ -304,12 +331,15 @@ impl Bridge {
             }
             st.queue.retain(|(t, _)| t.elapsed() < COMMAND_TTL);
             let left = deadline.saturating_duration_since(Instant::now());
-            if !st.queue.is_empty() || left.is_zero() {
+            if !st.queue.is_empty() || st.themes_changed || left.is_zero() {
                 break;
             }
             st = self.wake.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        let verbs: Vec<String> = st.queue.drain(..).map(|(_, v)| json_str(v)).collect();
+        let mut verbs: Vec<String> = st.queue.drain(..).map(|(_, v)| json_str(v)).collect();
+        if std::mem::take(&mut st.themes_changed) {
+            verbs.push(json_str(THEMES_CHANGED));
+        }
         format!("[{}]", verbs.join(","))
     }
 
@@ -371,6 +401,9 @@ impl Bridge {
                 Ok(()) => (204, String::new()),
                 Err(e) => (500, e.to_string()),
             },
+            ("GET", "/themes") => themes::list(&self.dirs),
+            ("POST", "/themes") => themes::save(&self.dirs, &req.body),
+            ("POST", "/open") => self.open(&req.body),
             ("POST", p) if p.starts_with("/cmd/") => match self.send(&p[5..]) {
                 Ok(()) => (202, String::new()),
                 Err(e) if e == "unknown command" => (404, e.into()),
@@ -395,9 +428,11 @@ impl Bridge {
             200 => "OK",
             202 => "Accepted",
             204 => "No Content",
+            400 => "Bad Request",
             401 => "Unauthorized",
             403 => "Forbidden",
             404 => "Not Found",
+            409 => "Conflict",
             413 => "Payload Too Large",
             431 => "Request Header Fields Too Large",
             503 => "Service Unavailable",
@@ -429,13 +464,13 @@ pub fn serve(listener: TcpListener, bridge: Arc<Bridge>) {
     }
 }
 
-fn new_bridge(cfg: Config, out_dir: PathBuf) -> Arc<Bridge> {
-    Arc::new(Bridge { cfg, out_dir, state: Mutex::default(), wake: Condvar::new(), active: AtomicUsize::new(0) })
+fn new_bridge(cfg: Config, out_dir: PathBuf, dirs: Folders, open: fn(&Path) -> bool) -> Arc<Bridge> {
+    Arc::new(Bridge { cfg, out_dir, state: Mutex::default(), wake: Condvar::new(), active: AtomicUsize::new(0), dirs, open })
 }
 
 /// Called once by the watcher (which holds the single-instance lock): bind the stored port (a new one only if it's
 /// taken, which means a re-patch), then serve and listen for hotkeys on background threads. Returns the config in use.
-pub fn start(hotkeys_file: PathBuf) -> Res<Config> {
+pub(crate) fn start(hotkeys_file: PathBuf, dirs: Folders) -> Res<Config> {
     let mut cfg = load_or_create()?;
     let listener = match TcpListener::bind(("127.0.0.1", cfg.port)) {
         Ok(l) => l,
@@ -448,11 +483,29 @@ pub fn start(hotkeys_file: PathBuf) -> Res<Config> {
             l
         }
     };
-    let bridge = new_bridge(cfg.clone(), home()?);
+    let bridge = new_bridge(cfg.clone(), home()?, dirs.clone(), win::open_folder);
     let b = bridge.clone();
     std::thread::spawn(move || serve(listener, b));
+    for dir in [dirs.themes, dirs.plugins] {
+        let b = bridge.clone();
+        std::thread::spawn(move || watch_css(&dir, &b));
+    }
     std::thread::spawn(move || hotkey_loop(&hotkeys_file, &bridge));
     Ok(cfg)
+}
+
+/// Runs forever, telling the page when a *.css file in `dir` changed.
+fn watch_css(dir: &Path, bridge: &Bridge) {
+    let mut changes = win::DirWatch::folder(dir);
+    let mut seen = themes::css_stamp(dir);
+    loop {
+        changes.wait(Duration::from_secs(10));
+        let now = themes::css_stamp(dir);
+        if now != seen {
+            seen = now;
+            bridge.themes_changed();
+        }
+    }
 }
 
 // ---- Hotkeys ----
@@ -616,6 +669,12 @@ mod tests {
         Config { port: 4711, token: "ab".repeat(32) }
     }
 
+    /// Its theme folders sit next to `out`'s files and nothing is ever opened.
+    fn test_bridge(cfg: Config, out: PathBuf) -> Arc<Bridge> {
+        let dirs = Folders { themes: out.join("themes"), plugins: out.join("extensions") };
+        new_bridge(cfg, out, dirs, |_| panic!("opened a folder"))
+    }
+
     fn req(raw: &str) -> Result<Request, u16> {
         read_request(&mut std::io::BufReader::new(raw.as_bytes()))
     }
@@ -725,7 +784,7 @@ mod tests {
 
     #[test]
     fn test_send_drops_expired_before_the_cap() {
-        let b = new_bridge(cfg(), std::env::temp_dir());
+        let b = test_bridge(cfg(), std::env::temp_dir());
         {
             let mut st = b.state.lock().unwrap();
             st.last_poll = Some(Instant::now());
@@ -740,7 +799,7 @@ mod tests {
     #[test]
     fn test_now_line_has_no_control_chars() {
         let out = std::env::temp_dir().join(format!("solstice-ctrl-{}", std::process::id()));
-        let b = new_bridge(cfg(), out.clone());
+        let b = test_bridge(cfg(), out.clone());
         b.now_playing(b"title=a%1b%5d0%3bx%07%0ab&artist=A").unwrap();
         assert_eq!(b.state.lock().unwrap().now, "A - a ]0;x  b");
         fs::remove_dir_all(&out).unwrap();
@@ -771,7 +830,7 @@ mod tests {
 
     #[test]
     fn test_wait_events_newest_poll_wins() {
-        let b = new_bridge(cfg(), std::env::temp_dir());
+        let b = test_bridge(cfg(), std::env::temp_dir());
         let gen = |b: &Bridge| b.state.lock().unwrap().poll_gen;
         let b1 = b.clone();
         let old = std::thread::spawn(move || b1.wait_events());
@@ -792,7 +851,7 @@ mod tests {
 
     #[test]
     fn test_wait_events_orphaned_poll_does_not_refresh_page_alive() {
-        let b = new_bridge(cfg(), std::env::temp_dir());
+        let b = test_bridge(cfg(), std::env::temp_dir());
         let b1 = b.clone();
         let poll = std::thread::spawn(move || b1.wait_events());
         while b.state.lock().unwrap().poll_gen < 1 {
@@ -813,9 +872,84 @@ mod tests {
     }
 
     #[test]
+    fn test_themes_changed_collapses_and_leaves_the_queue_alone() {
+        let b = test_bridge(cfg(), std::env::temp_dir());
+        b.themes_changed();
+        assert!(!b.state.lock().unwrap().themes_changed, "no page: nothing to tell");
+        b.state.lock().unwrap().last_poll = Some(Instant::now());
+        for _ in 0..40 {
+            b.themes_changed();
+        }
+        for _ in 0..16 {
+            b.send("next").unwrap();
+        }
+        let got = b.wait_events();
+        assert_eq!((got.matches("next").count(), got.matches(THEMES_CHANGED).count()), (16, 1), "{got}");
+        assert!(got.starts_with("[\"next\"") && got.ends_with("\"themes-changed\"]"));
+        b.send("pause").unwrap();
+        assert_eq!(b.wait_events(), "[\"pause\"]", "told once");
+        assert!(b.send(THEMES_CHANGED).is_err(), "not a command others can send");
+    }
+
+    #[test]
+    fn test_css_change_reaches_a_waiting_poll() {
+        let out = std::env::temp_dir().join(format!("solstice-csswatch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        let b = test_bridge(cfg(), out.clone());
+        let dir = b.dirs.themes.clone();
+        fs::create_dir_all(&dir).unwrap();
+        let b1 = b.clone();
+        let poll = std::thread::spawn(move || b1.wait_events());
+        let (b2, d2) = (b.clone(), dir.clone());
+        std::thread::spawn(move || watch_css(&d2, &b2)); // left running; the test process ends it
+        std::thread::sleep(Duration::from_millis(300));
+        fs::write(dir.join("notes.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!poll.is_finished(), "only *.css counts");
+        let started = Instant::now();
+        fs::write(dir.join("a.css"), "x").unwrap();
+        assert_eq!(poll.join().unwrap(), "[\"themes-changed\"]");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn test_theme_routes() {
+        let out = std::env::temp_dir().join(format!("solstice-routes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        let dirs = Folders { themes: out.join("themes"), plugins: out.join("extensions") };
+        let b = new_bridge(cfg(), out.clone(), dirs, |p| p.is_dir());
+        let send = |method: &str, path: &str, token: &str, body: &str| {
+            let raw = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:4711\r\nOrigin: {SPOTIFY}\r\nX-Solstice-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            req(&raw).map(|r| b.respond(&r))
+        };
+        let t = cfg().token;
+        let new = r#"{"name":"a.css","css":"b{}","modified":null}"#;
+        for (m, p, body) in [("GET", "/themes", ""), ("POST", "/themes", new), ("POST", "/open", r#"{"folder":"themes"}"#)] {
+            assert_eq!(send(m, p, "no", body).unwrap().0, 401, "{p}");
+        }
+        assert!(!out.exists(), "nothing touched without the token");
+        assert_eq!(send("GET", "/themes", &t, "").unwrap(), (200, "{\"themes\":[]}".into()));
+        assert_eq!(send("POST", "/themes", &t, new).unwrap().0, 200);
+        assert_eq!(send("POST", "/themes", &t, new).unwrap().0, 409);
+        assert!(send("GET", "/themes", &t, "").unwrap().1.contains("\"css\":\"b{}\""));
+        assert_eq!(send("POST", "/open", &t, r#"{"folder":"plugins"}"#).unwrap().0, 204, "created, then opened");
+        assert_eq!(send("POST", "/open", &t, r#"{"folder":"C:\\"}"#).unwrap().0, 400);
+
+        let css = |n: usize| format!(r#"{{"name":"big.css","css":"{}","modified":null}}"#, "a".repeat(n));
+        assert_eq!(send("POST", "/themes", &t, &css(MAX_THEME_BODY - 100)).unwrap().0, 200);
+        assert_eq!(send("POST", "/themes", &t, &css(MAX_THEME_BODY)), Err(413));
+        assert_eq!(send("POST", "/open", &t, &css(MAX_BODY)), Err(413), "only /themes takes more");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
     fn test_now_playing_goes_stale() {
         let out = std::env::temp_dir().join(format!("solstice-stale-{}", std::process::id()));
-        let b = new_bridge(cfg(), out.clone());
+        let b = test_bridge(cfg(), out.clone());
         let auth = |path: &str| {
             let r = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:4711\r\nX-Solstice-Token: {}\r\n\r\n", cfg().token);
             b.respond(&req(&r).unwrap()).1
@@ -853,7 +987,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let cfg = Config { port, token: "ab".repeat(32) };
-        let b = new_bridge(cfg.clone(), out.clone());
+        let b = test_bridge(cfg.clone(), out.clone());
         let b2 = b.clone();
         std::thread::spawn(move || serve(listener, b2));
         let auth = format!("Host: 127.0.0.1:{port}\r\nX-Solstice-Token: {}\r\n", cfg.token);

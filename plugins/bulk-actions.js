@@ -175,20 +175,40 @@
   }
   window.__solsticeBulkOff = stop;
 
+  const isOn = () => store.get("on", false);
+  function setOn(on) {
+    store.set("on", on);
+    if (!on) stop();
+    else if (!observer) start();
+    register();
+  }
+
   function register() {
-    const on = store.get("on", false);
+    const on = isOn();
     solstice.commands.register({
       id: "bulk-actions.toggle",
       title: on ? "Bulk actions: turn off" : "Bulk actions: turn on",
       keywords: "select multiple checkbox tracks like queue",
       run() {
-        store.set("on", !on);
-        !on ? start() : stop();
-        register();
+        setOn(!on);
+        settings?.refresh();
         toast(!on ? "on: tick tracks on a playlist or album page" : "off");
       },
     });
   }
+  const settings = solstice.settings?.register?.({
+    file: "bulk-actions.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Select tracks with checkboxes",
+        help: "Shows a checkbox on each track of a playlist, an album or Liked Songs. Tick some to like, queue, add or remove them together.",
+        get: isOn,
+        set: setOn,
+      },
+    ],
+    hideCommands: ["bulk-actions.toggle"],
+  });
   register();
-  if (store.get("on", false)) start();
+  if (isOn()) start();
 })();

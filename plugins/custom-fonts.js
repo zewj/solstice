@@ -41,6 +41,23 @@ body, body :where(button, input, textarea, select, h1, h2, h3, h4, p, span, a, d
     document.body.appendChild(style);
   }
 
+  // Returns what is wrong with the name, or "" once the font is saved and showing.
+  function setFont(text) {
+    const name = clean(text);
+    if (!name) return "Use letters, digits, spaces, dots, dashes or underscores only.";
+    if (!installed(name)) return `"${name}" isn't installed on this PC. Check the spelling or pick from the list.`;
+    store.set("font", name);
+    apply(name);
+    return "";
+  }
+
+  function clearFont() {
+    store.remove("font");
+    apply(null);
+  }
+
+  const suggestions = () => CURATED.filter(installed);
+
   function choose() {
     const wrap = document.createElement("div");
     wrap.innerHTML = `
@@ -53,22 +70,17 @@ body, body :where(button, input, textarea, select, h1, h2, h3, h4, p, span, a, d
     wrap.className = "solstice-fonts";
     const input = wrap.querySelector("input");
     const note = wrap.querySelector("#solstice-font-note");
-    wrap.querySelector("datalist").append(...CURATED.filter(installed).map((f) => Object.assign(document.createElement("option"), { value: f })));
+    wrap.querySelector("datalist").append(...suggestions().map((f) => Object.assign(document.createElement("option"), { value: f })));
     input.value = store.get("font", "");
 
     const tryApply = (close) => {
-      const name = clean(input.value);
-      if (!name) {
-        note.textContent = "Use letters, digits, spaces, dots, dashes or underscores only.";
+      const problem = setFont(input.value);
+      if (problem) {
+        note.textContent = problem;
         return;
       }
-      if (!installed(name)) {
-        note.textContent = `"${name}" isn't installed on this PC. Check the spelling or pick from the list.`;
-        return;
-      }
-      store.set("font", name);
-      apply(name);
-      solstice.ui.toast(`Font: ${name}`);
+      page?.refresh();
+      solstice.ui.toast(`Font: ${store.get("font", "")}`);
       close();
     };
     input.addEventListener("keydown", (e) => {
@@ -83,12 +95,28 @@ body, body :where(button, input, textarea, select, h1, h2, h3, h4, p, span, a, d
   }
 
   function reset() {
-    store.remove("font");
-    apply(null);
+    clearFont();
+    page?.refresh();
     solstice.ui.toast("Using Spotify's font");
   }
 
   apply(clean(store.get("font", "")));
   solstice.commands.register({ id: "custom-fonts.choose", title: "Custom fonts: choose font", keywords: "typeface typography", run: choose });
   solstice.commands.register({ id: "custom-fonts.reset", title: "Custom fonts: use Spotify's font", keywords: "typeface reset default", run: reset });
+  const page = solstice.settings?.register?.({
+    file: "custom-fonts.js",
+    fields: [{
+      type: "text",
+      label: "Interface font",
+      help: "The name of any font installed on this PC. Leave it empty for Spotify's font.",
+      suggestions,
+      get: () => store.get("font", ""),
+      set(text) {
+        if (!text.trim()) return clearFont();
+        const problem = setFont(text);
+        if (problem) throw new Error(problem);
+      },
+    }],
+    hideCommands: ["custom-fonts.choose", "custom-fonts.reset"],
+  });
 })();

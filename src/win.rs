@@ -24,6 +24,15 @@ impl DirWatch {
             Some(up) if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Apps")) => (up, true),
             _ => (parent, false),
         };
+        Self::open(dir, subtree)
+    }
+
+    /// Just this folder, without what is below it.
+    pub fn folder(dir: &Path) -> Self {
+        Self::open(dir, false)
+    }
+
+    fn open(dir: &Path, subtree: bool) -> Self {
         let mut w = DirWatch { dir: dir.into(), subtree, handle: None };
         w.reopen();
         w
@@ -84,6 +93,24 @@ pub fn user_reg_value(key: &str, name: &str) -> Option<Vec<u8>> {
         buf.truncate(len as usize);
         buf
     })
+}
+
+/// Rename that fails with AlreadyExists instead of replacing.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    match unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Shows a folder in Explorer.
+pub fn open_folder(dir: &Path) -> bool {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // The trailing separator keeps Windows from trying `themes.exe` next to the folder.
+    let path = wide(dir.join(""));
+    let done = unsafe { ShellExecuteW(null_mut(), null(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    done as usize > 32
 }
 
 /// Process ids of every running `exe`.

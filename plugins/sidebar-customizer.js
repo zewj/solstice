@@ -44,20 +44,27 @@
     return [...saved, ...live.filter((l) => !saved.some((s) => s.label === l)).map((label) => ({ label, hidden: false }))];
   }
 
-  function settings() {
-    const c = cfg();
-    let chips = knownChips();
-    const body = document.createElement("div");
-    const check = (text, checked) => {
-      const l = document.createElement("label");
-      l.style.cssText = "display:flex;gap:8px;align-items:center;cursor:pointer";
-      const i = Object.assign(document.createElement("input"), { type: "checkbox", checked });
-      l.append(i, text);
-      return [l, i];
-    };
-    const [onL, on] = check("Turned on", c.on);
+  /** Stores, applies and shows a change everywhere. Throws when the storage is full. */
+  function save(patch) {
+    store.set("cfg", { ...cfg(), ...patch });
+    apply();
+    register();
+    page?.refresh();
+  }
 
-    const h = (t) => Object.assign(document.createElement("h3"), { textContent: t });
+  const check = (text, checked) => {
+    const l = document.createElement("label");
+    l.style.cssText = "display:flex;gap:8px;align-items:center;cursor:pointer";
+    const i = Object.assign(document.createElement("input"), { type: "checkbox", checked });
+    l.append(i, text);
+    return [l, i];
+  };
+
+  /** The filter list and top-bar boxes, for the dialog and the Solstice page. `changed` gets { chips, hiddenNav } after every edit. */
+  function editor(heading, changed) {
+    const { hiddenNav } = cfg();
+    const chips = knownChips();
+    const h = (t) => Object.assign(document.createElement(heading), { textContent: t });
     const chipHead = h("Your Library filters");
     const navHead = h("Top bar");
     for (const x of [chipHead, navHead]) x.style.cssText = "margin:20px 0 8px;font-size:15px";
@@ -80,12 +87,16 @@
           li.style.cssText = "display:flex;gap:8px;align-items:center";
           const [l, box] = check(chip.label, !chip.hidden);
           l.style.flex = "1";
-          box.onchange = () => (chip.hidden = !box.checked);
+          box.onchange = () => {
+            chip.hidden = !box.checked;
+            edited();
+          };
           const move = (d) => () => {
             const j = i + d;
             if (j < 0 || j >= chips.length) return;
             [chips[i], chips[j]] = [chips[j], chips[i]];
             render(chip.label, d < 0 ? "up" : "down");
+            edited();
           };
           const up = small("Up", `Move ${chip.label} up`, move(-1));
           const down = small("Down", `Move ${chip.label} down`, move(1));
@@ -99,14 +110,23 @@
       );
       if (!chips.length) list.append(Object.assign(document.createElement("li"), { textContent: "No filters on screen. Open Your Library and try again." }));
     };
-    render();
-
     const navBoxes = Object.entries(NAV).map(([id, text]) => {
-      const [l, box] = check(text, !c.hiddenNav.includes(id));
+      const [l, box] = check(text, !hiddenNav.includes(id));
       l.style.marginTop = "4px";
+      box.onchange = () => edited();
       return [id, l, box];
     });
-    body.append(onL, chipHead, hint, list, navHead, ...navBoxes.map(([, l]) => l));
+    const value = () => ({ chips, hiddenNav: navBoxes.filter(([, , b]) => !b.checked).map(([id]) => id) });
+    const edited = () => changed?.(value());
+    render();
+    return { els: [chipHead, hint, list, navHead, ...navBoxes.map(([, l]) => l)], value };
+  }
+
+  function settings() {
+    const body = document.createElement("div");
+    const [onL, on] = check("Turned on", cfg().on);
+    const { els, value } = editor("h3");
+    body.append(onL, ...els);
 
     solstice.ui.dialog({
       title: "Sidebar customizer",
@@ -117,9 +137,8 @@
           label: "Save",
           primary: true,
           onClick: (close) => {
-            store.set("cfg", { on: on.checked, chips, hiddenNav: navBoxes.filter(([, , b]) => !b.checked).map(([id]) => id) });
-            apply();
-            register();
+            save({ on: on.checked, ...value() });
+            redraws.forEach((draw) => draw());
             close();
             toast(on.checked ? "saved and on" : "saved (off)");
           },
@@ -135,9 +154,7 @@
       title: on ? "Sidebar customizer: turn off" : "Sidebar customizer: turn on",
       keywords: "hide reorder library filters chips nav",
       run() {
-        store.set("cfg", { ...cfg(), on: !on });
-        apply();
-        register();
+        save({ on: !on });
         toast(!on ? "on" : "off");
       },
     });
@@ -146,4 +163,35 @@
   solstice.commands.register({ id: "sidebar-customizer.settings", title: "Sidebar customizer: settings", keywords: "hide reorder library filters chips nav", run: settings });
   register();
   apply();
+
+  const redraws = new Set(); // the editors on open Solstice pages, for a dialog saved over them
+  const page = solstice.settings?.register?.({
+    file: "sidebar-customizer.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Turned on",
+        help: "Your choices below only apply while this is on.",
+        get: () => cfg().on,
+        set: (on) => save({ on }),
+      },
+    ],
+    render(container) {
+      const draw = () =>
+        container.replaceChildren(
+          ...editor("h5", (value) => {
+            try {
+              save(value);
+            } catch (e) {
+              toast(`not saved: ${e?.message ?? e}`);
+              draw(); // back to what is stored
+            }
+          }).els,
+        );
+      draw();
+      redraws.add(draw);
+      return () => redraws.delete(draw);
+    },
+    hideCommands: ["sidebar-customizer.toggle", "sidebar-customizer.settings"],
+  });
 })();

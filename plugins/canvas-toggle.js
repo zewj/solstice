@@ -44,6 +44,14 @@ ${SEL.canvas}::before {
     }
   }
 
+  function setMode(next) {
+    if (!Object.hasOwn(MODES, next)) throw new Error("Pick one of the listed options.");
+    store.set("mode", next);
+    mode = next;
+    apply(solstice.player.state());
+    register();
+  }
+
   function register() {
     for (const [id, label] of Object.entries(MODES)) {
       solstice.commands.register({
@@ -51,16 +59,31 @@ ${SEL.canvas}::before {
         title: `Canvas toggle: ${label}${id === mode ? " (current)" : ""}`,
         keywords: "video loop now playing",
         run: () => {
-          mode = id;
-          store.set("mode", mode);
-          apply(solstice.player.state());
+          setMode(id);
+          settings?.refresh();
           solstice.ui.toast(`Canvas: ${label}`);
-          register();
         },
       });
     }
   }
 
   register();
+  const settings = solstice.settings?.register?.({
+    file: "canvas-toggle.js",
+    fields: [
+      {
+        type: "select",
+        label: "Canvas video",
+        options: [
+          { value: "show", label: "Show" },
+          { value: "hide", label: "Hide" },
+          { value: "art", label: "Replace with blurred cover" },
+        ],
+        get: () => mode,
+        set: setMode,
+      },
+    ],
+    hideCommands: Object.keys(MODES).map((id) => `canvas-toggle.${id}`),
+  });
   solstice.player.onChange(apply);
 })();

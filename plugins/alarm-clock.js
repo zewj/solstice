@@ -1,12 +1,14 @@
 // Alarm clock: wakes you with a playlist at a set time every day, volume rising over 60 seconds.
 //   "Alarm clock: set"   "Alarm clock: turn off"   "Alarm clock: snooze 9 min"   "Alarm clock: stop"
+// The snooze and the volume rise can be changed on the plugin's page.
 // Only rings while Spotify is open: a closed or sleeping PC can't wake you.
 (async () => {
   await solstice.ready;
 
   const store = solstice.storage("alarm-clock");
-  const RAMP_MS = 60000;
-  const SNOOZE_MS = 9 * 60000;
+  const NOTE = "Rings every day. Spotify has to be open and the PC awake.";
+  const rampSec = () => store.get("rampSec", 60);
+  const snoozeMin = () => store.get("snoozeMin", 9);
   const LATE_MS = 5 * 60000; // ring only this soon after the set time, so opening Spotify hours late stays quiet
   let ramp = null; // { timer, target } while volume is rising
   let ringing = false; // until Stop or Snooze, so those commands never pause music you started yourself
@@ -32,6 +34,33 @@
     return m ? `spotify:${m[1]}:${m[2]}` : null;
   }
 
+  // Stored as { time, uri }, plus on: false while the alarm is off. Nothing stored: never set.
+  function config() {
+    const c = store.get("config", null);
+    return { time: c?.time ?? "07:30", uri: c?.uri ?? "", on: !!c && c.on !== false };
+  }
+
+  /** The one place that changes the alarm: `change` is any of { time, uri, on }. Throws when a value isn't valid. */
+  function save(change) {
+    const was = config();
+    const next = { ...was, ...change };
+    if (!/^\d\d:\d\d$/.test(next.time)) throw new Error("Pick a time.");
+    if (change.uri != null && !(next.uri = toUri(change.uri))) throw new Error("The playlist needs a Spotify link or spotify: URI.");
+    if (next.on && !next.uri) throw new Error("Choose a playlist first.");
+    const { on, ...rest } = next;
+    store.set("config", on ? rest : { ...rest, on });
+    if (!on) store.remove("snoozeUntil");
+    // A time already past counts as done, so the first ring is the next one.
+    else if (!was.on || next.time !== was.time) store.set("lastRang", lastDue(next.time).toDateString());
+    page?.refresh();
+  }
+
+  function playingUri() {
+    const uri = solstice.player.state()?.context?.uri;
+    if (!uri) throw new Error("Nothing is playing from a playlist right now.");
+    return uri;
+  }
+
   function field(id, labelText, props) {
     const wrap = document.createElement("div");
     wrap.style.cssText = "margin-bottom:12px";
@@ -54,8 +83,8 @@
   }
 
   async function ring() {
-    const cfg = store.get("config", null);
-    if (!cfg) return;
+    const cfg = config();
+    if (!cfg.on) return;
     endRamp(); // an earlier ring may never have been stopped (Esc, media key): start over cleanly
     alarmDialog?.close();
     // Sleep Timer+ cancels its timer on this, and fills in the volume from before its fade if it was fading.
@@ -66,11 +95,12 @@
     const target = now > 0 ? now : 0.5;
     ringing = true;
     store.set("rampTarget", target);
+    const rampMs = rampSec() * 1000;
     // Volume follows the clock, not tick count: a hidden window throttles timers.
     const started = Date.now();
-    ramp = { target, timer: setInterval(() => (Date.now() - started >= RAMP_MS ? endRamp() : setVolume((target * (Date.now() - started)) / RAMP_MS)), 1000) };
+    ramp = { target, timer: setInterval(() => (Date.now() - started >= rampMs ? endRamp() : setVolume((target * (Date.now() - started)) / rampMs)), 1000) };
     const mine = ramp;
-    await setVolume(0);
+    await setVolume(rampMs ? 0 : target);
     if (ramp !== mine) return; // stopped while we waited
     // Not awaited: if play() hangs, the ramp still brings the volume back.
     Promise.resolve()
@@ -86,7 +116,7 @@
       body: "Good morning.",
       buttons: [
         { label: "Stop", onClick: guard((close) => (close(), stop())) },
-        { label: "Snooze 9 min", primary: true, onClick: guard((close) => (close(), snooze())) },
+        { label: `Snooze ${snoozeMin()} min`, primary: true, onClick: guard((close) => (close(), snooze())) },
       ],
     });
   }
@@ -107,8 +137,9 @@
     if (!ringing) return solstice.ui.toast("No alarm is ringing");
     ringing = false;
     endRamp();
-    store.set("snoozeUntil", Date.now() + SNOOZE_MS);
-    solstice.ui.toast("Snoozed for 9 minutes");
+    const min = snoozeMin();
+    store.set("snoozeUntil", Date.now() + min * 60000);
+    solstice.ui.toast(`Snoozed for ${min} minute${min === 1 ? "" : "s"}`);
     return solstice.player.pause();
   }
 
@@ -127,8 +158,8 @@
   // Wall-clock check every 15 s.
   setInterval(
     guard(() => {
-      const cfg = store.get("config", null);
-      if (!cfg) return;
+      const cfg = config();
+      if (!cfg.on) return;
       const now = Date.now();
       const snoozeUntil = store.get("snoozeUntil", 0);
       if (snoozeUntil && now >= snoozeUntil) {
@@ -150,7 +181,7 @@
     title: "Alarm clock: set",
     keywords: "wake time",
     run: () => {
-      const cfg = store.get("config", { time: "07:30", uri: "" });
+      const cfg = config();
       const time = field("solstice-alarm-time", "Time", { type: "time", value: cfg.time, required: true });
       const pl = field("solstice-alarm-pl", "Playlist", { type: "text", value: cfg.uri, placeholder: "Playlist link or spotify: URI" });
       const error = document.createElement("p");
@@ -160,15 +191,18 @@
         "Use what's playing",
         false,
         guard(() => {
-          const uri = solstice.player.state()?.context?.uri;
-          if (uri) pl.input.value = uri;
-          else error.textContent = "Nothing is playing from a playlist right now.";
+          try {
+            pl.input.value = playingUri();
+            error.textContent = "";
+          } catch (e) {
+            error.textContent = e.message;
+          }
         }),
       );
       use.style.marginTop = "6px";
       pl.wrap.append(use);
       const note = Object.assign(document.createElement("p"), {
-        textContent: "Rings every day. Spotify has to be open and the PC awake.",
+        textContent: NOTE,
       });
       note.style.cssText = "margin:0 0 8px;color:var(--text-subdued,#b3b3b3);font-size:13px";
       const body = document.createElement("div");
@@ -182,12 +216,11 @@
             label: "Set alarm",
             primary: true,
             onClick: guard((close) => {
-              const uri = toUri(pl.input.value);
-              if (!/^\d\d:\d\d$/.test(time.input.value)) return (error.textContent = "Pick a time.");
-              if (!uri) return (error.textContent = "The playlist needs a Spotify link or spotify: URI.");
-              store.set("config", { time: time.input.value, uri });
-              // A time already past counts as done, so the first ring is the next one.
-              store.set("lastRang", lastDue(time.input.value).toDateString());
+              try {
+                save({ time: time.input.value, uri: pl.input.value, on: true });
+              } catch (e) {
+                return (error.textContent = e.message);
+              }
               close();
               solstice.ui.toast(`Alarm set for ${time.input.value}. It only rings while Spotify is open.`, 6000);
             }),
@@ -200,11 +233,59 @@
     id: "alarm-clock.off",
     title: "Alarm clock: turn off",
     run: () => {
-      store.remove("config");
-      store.remove("snoozeUntil");
+      save({ on: false });
       solstice.ui.toast("Alarm off");
     },
   });
-  solstice.commands.register({ id: "alarm-clock.snooze", title: "Alarm clock: snooze 9 min", run: snooze });
+  const registerSnooze = () =>
+    solstice.commands.register({ id: "alarm-clock.snooze", title: `Alarm clock: snooze ${snoozeMin()} min`, run: snooze });
+  registerSnooze();
   solstice.commands.register({ id: "alarm-clock.stop", title: "Alarm clock: stop", run: stop });
+
+  const whole = (n, min, max) => {
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Enter a whole number from ${min} to ${max}.`);
+    return n;
+  };
+  const page = solstice.settings?.register?.({
+    file: "alarm-clock.js",
+    hideCommands: ["alarm-clock.set", "alarm-clock.off"],
+    fields: [
+      { type: "toggle", label: "Alarm on", help: NOTE, get: () => config().on, set: (on) => save({ on }) },
+      { type: "time", label: "Time", get: () => config().time, set: (time) => save({ time }) },
+      {
+        type: "text",
+        label: "Playlist",
+        placeholder: "Playlist link or spotify: URI",
+        get: () => config().uri,
+        set: (uri) => save({ uri }),
+      },
+      {
+        type: "button",
+        label: "Playlist from the player",
+        button: "Use what's playing",
+        run: () => (save({ uri: playingUri() }), "Playlist changed."),
+      },
+      {
+        type: "number",
+        label: "Snooze",
+        min: 1,
+        max: 60,
+        step: 1,
+        unit: "minutes",
+        get: snoozeMin,
+        set: (n) => (store.set("snoozeMin", whole(n, 1, 60)), registerSnooze()),
+      },
+      {
+        type: "number",
+        label: "Volume rise",
+        help: "How long the volume takes to reach its normal level. 0 starts at that level.",
+        min: 0,
+        max: 120, // volume-per-track.js stops waiting for a rise after 150 s
+        step: 1,
+        unit: "seconds",
+        get: rampSec,
+        set: (n) => store.set("rampSec", whole(n, 0, 120)),
+      },
+    ],
+  });
 })();

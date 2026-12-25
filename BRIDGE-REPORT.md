@@ -15,9 +15,27 @@
 - Every request needs `X-Solstice-Token`, a 32-byte hex token from `BCryptGenRandom`, compared in constant time.
 - The Origin must be absent (CLI) or exactly `https://xpui.app.spotify.com`; `Origin: null` is rejected. The Host must be `127.0.0.1:port` or `localhost:port`, which blocks DNS rebinding.
 - CORS preflight is answered only for Spotify's origin and has no side effects. There is no wildcard, and Spotify's origin is echoed only to Spotify's page.
-- Only the 5 fixed verbs exist and nothing is ever executed.
-- Limits: 8 KiB of headers, 16 KiB of body, no chunked encoding, duplicate security headers rejected, 5 s read timeout, at most 16 connections, at most 16 queued commands. Commands expire after 5 s, and are refused when no page has polled in 35 s, so presses made while Spotify is closed don't fire later.
+- Only the 5 fixed verbs exist and no request can run a program. `POST /open` shows one of two fixed folders in Explorer.
+- Limits: 8 KiB of headers, 16 KiB of body (1 MiB for `/themes`), no chunked encoding, duplicate security headers rejected, 5 s read timeout, at most 16 connections, at most 16 queued commands. Commands expire after 5 s, and are refused when no page has polled in 35 s, so presses made while Spotify is closed don't fire later.
 - Port and token are kept in `%LOCALAPPDATA%\solstice\bridge.json` and reused across watcher restarts, so there is no re-patch churn. The CLI's `apply` and the watcher share one atomic load-or-create (a hard link, which never overwrites), so `install` can't race itself. If the stored port is taken, the watcher picks a new one, rewrites `bridge.json` and logs it. Its 10 s check then sees that the bridge line in the spa differs and re-patches, after which Spotify needs one restart.
+
+## Theme editor routes
+
+All need the same token, Origin and Host as the other routes. Bodies are JSON.
+
+| Route | Answer |
+|---|---|
+| `GET /themes` | 200 `{"themes":[{"name","css","modified","folder"}]}`, sorted by name; `folder` is `themes` or `extensions` |
+| `POST /themes` `{"name","css","modified"}` | 200 `{"modified"}`; 409 `{"error"}` when creating (`modified` null) a file that exists, or when it changed or went away since; 400 `{"error"}` for a bad name or bad JSON; 500 `{"error"}` when the disk refuses; 413 over 1 MiB |
+| `POST /open` `{"folder":"themes"\|"plugins"}` | 204, or 400 for any other value |
+| `GET /events` | the array can now also hold `themes-changed`, always last and at most once |
+
+- **Folders:** `%APPDATA%\solstice\themes` for *.css and `%APPDATA%\solstice\extensions` for plugins. *.css in `extensions` still works; on the same name (ignoring case) `themes` wins. `install` and the watcher create both.
+- **Names:** letters, digits, `.`, `_` and `-`, ending in `.css`, at most 100 characters, no Windows device names. A request never carries a path. Links are neither listed nor written through.
+- **Saving:** a temp file in the same folder, flushed, then renamed. Creating never replaces a file. `modified` is in microseconds since 1970. An edit by another program in the instant between the check and the rename would be lost.
+- **Re-patching:** while Spotify runs, *.css changes are only written into the spa after 30 s without another one (noticed by the 10 s poll). Script changes and Spotify updates don't wait. Theme edits never cause the restart notice.
+- **413:** refused before the Origin is known, so it has no CORS headers and the page only sees a failed request. The page should check the size itself.
+- **Not checked live:** Explorer opening from the watcher, and the page side.
 
 ## Verified live
 
@@ -50,7 +68,7 @@ All of this ran from the non-admin session, with Spotify 1.3.13 minimized and `d
 
 ## Reviews
 
-- **security-guardian:** no command execution, no path from a request into a file name, and the token is never logged. Fixed: concurrent now-playing posts shared one temp file, so the writes are now serialized under the state lock; the command queue is capped at 16.
+- **security-guardian:** no command execution, no path from a request into a file name (`/themes` came later and takes a checked name, see above), and the token is never logged. Fixed: concurrent now-playing posts shared one temp file, so the writes are now serialized under the state lock; the command queue is capped at 16.
 - **ponytail-review:** no must-fix findings. Fixed: the response Content-Type was guessed from the body (a `/now` title starting with `[` was labelled JSON), so the guess was removed. Fixed during live testing: a restarted watcher had no track until the next song, so the page now re-posts after a failed poll and before every poll (recovers in about 6 s). Accepted: a command can be lost if the page reloads at that exact moment.
 
 ## Tests

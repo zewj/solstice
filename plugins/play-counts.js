@@ -48,6 +48,10 @@
       album: (albumUri && album.get(albumUri)) || 0,
     };
   }
+  function setBadge(on) {
+    prefs.set("badge", on);
+    badge();
+  }
   const times = (n) => `${n.toLocaleString()} ${n === 1 ? "play" : "plays"}`;
 
   function badge() {
@@ -97,14 +101,28 @@
     },
   });
 
+  const page = solstice.settings?.register?.({
+    file: "play-counts.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Badge next to the playing track",
+        help: "Shows how often you've played it. The counts come from the History plugin.",
+        get: () => !!prefs.get("badge", false),
+        set: setBadge,
+      },
+    ],
+    hideCommands: ["play-counts.badge"],
+  });
+
   solstice.commands.register({
     id: "play-counts.badge",
     title: "Play counts: show or hide badge",
     keywords: "now playing label",
     run: () => {
       const on = !prefs.get("badge", false);
-      prefs.set("badge", on);
-      badge();
+      setBadge(on);
+      page?.refresh?.();
       solstice.ui.toast(on ? "Play counts: badge on" : "Play counts: badge off");
     },
   });

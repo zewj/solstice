@@ -232,6 +232,9 @@
   const label = (t) => `${t.name} · ${t.artists.join(", ")}`;
   // --- end shared helpers ---
 
+  const mounted = new Set(); // draw functions of the watched lists now on the Solstice page
+  const redraw = () => mounted.forEach((draw) => draw());
+
   const KEEP = 5;
   // ~40 chars a uri: 25000 is ~1 MB of the ~5 M-char localStorage shared with Spotify and every other plugin.
   const MAX_URIS = 25000;
@@ -249,23 +252,28 @@
   const diff = (prev, cur) => ({ added: minus(cur, prev), removed: minus(prev, cur) });
   console.assert(JSON.stringify(diff(["a", "b"], ["b", "c"])) === '{"added":["c"],"removed":["a"]}');
 
+  // Order alone is no change: saving it would push the last real change out of "show changes".
+  const sameTracks = (a, b) => {
+    const { added, removed } = diff(a, b);
+    return !added.length && !removed.length;
+  };
+
   /**
    * Takes a snapshot; returns false when nothing changed since the last one, null when it was skipped as too big,
    * undefined when storage refused it (save() has told the user).
+   * watched: the playlist's entry as read before the startup loop. It answers "nothing changed" without parsing the
+   * whole store again; a change is always applied to what is stored now.
    */
-  async function snapshot(uri, name, onlyIfWatched = false) {
+  async function snapshot(uri, name, watched) {
     const tracks = await readTracks(uri);
     const uris = tracks.map((t) => t.uri);
+    if (watched && sameTracks(watched.list.at(-1)?.uris ?? [], uris)) return false;
     const snaps = store.get("snaps", {});
-    if (onlyIfWatched && !snaps[uri]) return false; // unwatched while its tracks were being read
+    if (watched && !snaps[uri]) return false; // unwatched while its tracks were being read
     const entry = (snaps[uri] ??= { name, list: [] });
     entry.name = name;
     const last = entry.list.at(-1);
-    if (last) {
-      // Order alone is no change: saving it would push the last real change out of "show changes".
-      const { added, removed } = diff(last.uris, uris);
-      if (!added.length && !removed.length) return false;
-    }
+    if (last && sameTracks(last.uris, uris)) return false;
     entry.list = [...entry.list, { ts: Date.now(), uris }].slice(-KEEP);
     // Over the size guard: drop oldest snapshots, this playlist first, then every playlist's, down to the two
     // "show changes" compares (the only ones read); still too big: skip.
@@ -280,7 +288,10 @@
     for (const t of tracks) if (t.name) names[t.uri] = label(t); // a nameless (unavailable) track keeps its known name
     const before = store.get("snaps", {});
     if (!save("snaps", snaps)) return undefined;
-    if (save("names", keepNames(names, snaps))) return true;
+    if (save("names", keepNames(names, snaps))) {
+      redraw();
+      return true;
+    }
     // Without this the next run sees "no changes" and the new tracks never get names.
     save("snaps", before);
     return undefined;
@@ -292,6 +303,29 @@
     return Object.fromEntries(Object.entries(names).filter(([u]) => used.has(u)));
   };
   console.assert(JSON.stringify(keepNames({ a: 1, b: 2 }, { p: { list: [{ uris: ["b"] }] } })) === '{"b":2}');
+
+  const day = (ts) => new Date(ts).toLocaleString();
+
+  function showChanges(uri) {
+    const { name, list } = store.get("snaps", {})[uri];
+    const names = store.get("names", {});
+    if (list.length < 2) return solstice.ui.toast(`${NAME}: only one snapshot (${day(list[0].ts)}), nothing to compare yet`);
+    const [prev, cur] = list.slice(-2);
+    const { added, removed } = diff(prev.uris, cur.uris);
+    const lines = [...added.map((u) => `+ ${names[u] ?? u}`), ...removed.map((u) => `− ${names[u] ?? u}`)];
+    solstice.ui.dialog({
+      title: `${name}: changes`,
+      body: listBody(`${day(prev.ts)} → ${day(cur.ts)}: ${added.length} added, ${removed.length} removed.`, lines),
+    });
+  }
+
+  function unwatch(uri) {
+    const snaps = store.get("snaps", {});
+    delete snaps[uri];
+    if (!save("snaps", snaps)) return;
+    if (save("names", keepNames(store.get("names", {}), snaps))) solstice.ui.toast(`${NAME}: stopped watching`);
+    redraw();
+  }
 
   const watchedOptions = () => Object.entries(store.get("snaps", {})).map(([uri, s]) => [uri, s.name]);
 
@@ -320,18 +354,7 @@
       const options = watchedOptions();
       if (!options.length) return solstice.ui.toast(`${NAME}: no snapshots yet`);
       const v = await form("Show changes", [{ key: "uri", label: "Playlist", options }], "Show");
-      if (!v) return;
-      const { name, list } = store.get("snaps", {})[v.uri];
-      const names = store.get("names", {});
-      const day = (ts) => new Date(ts).toLocaleString();
-      if (list.length < 2) return solstice.ui.toast(`${NAME}: only one snapshot (${day(list[0].ts)}), nothing to compare yet`);
-      const [prev, cur] = list.slice(-2);
-      const { added, removed } = diff(prev.uris, cur.uris);
-      const lines = [...added.map((u) => `+ ${names[u] ?? u}`), ...removed.map((u) => `− ${names[u] ?? u}`)];
-      solstice.ui.dialog({
-        title: `${name}: changes`,
-        body: listBody(`${day(prev.ts)} → ${day(cur.ts)}: ${added.length} added, ${removed.length} removed.`, lines),
-      });
+      if (v) showChanges(v.uri);
     }),
   });
 
@@ -343,21 +366,75 @@
       const options = watchedOptions();
       if (!options.length) return solstice.ui.toast(`${NAME}: no snapshots yet`);
       const v = await form("Stop watching", [{ key: "uri", label: "Playlist (its snapshots are deleted)", options }], "Stop watching");
-      if (!v) return;
-      const snaps = store.get("snaps", {});
-      delete snaps[v.uri];
-      if (save("snaps", snaps) && save("names", keepNames(store.get("names", {}), snaps))) solstice.ui.toast(`${NAME}: stopped watching`);
+      if (v) unwatch(v.uri);
     }),
+  });
+
+  /** The watched playlists on the plugin's page. */
+  function watchedList(container) {
+    const draw = () => {
+      const held = [...container.querySelectorAll("button")].indexOf(document.activeElement);
+      const watched = Object.entries(store.get("snaps", {}));
+      if (!watched.length) {
+        const p = document.createElement("p");
+        p.textContent = 'No watched playlists yet. Use "Snapshot a playlist" to start.';
+        p.style.cssText = "margin:0;color:var(--text-subdued,#b3b3b3)";
+        p.tabIndex = -1;
+        container.replaceChildren(p);
+        if (held >= 0) p.focus();
+        return;
+      }
+      const ul = document.createElement("ul");
+      ul.setAttribute("aria-label", "Watched playlists");
+      ul.style.cssText = "list-style:none;margin:0;padding:0";
+      const buttons = [];
+      for (const [uri, { name, list }] of watched) {
+        const li = document.createElement("li");
+        li.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0";
+        const text = document.createElement("div");
+        text.style.cssText = "flex:1 1 180px;min-width:0;overflow-wrap:anywhere";
+        const title = Object.assign(document.createElement("div"), { textContent: name });
+        const sub = document.createElement("div");
+        sub.textContent = `${list.length} snapshot${list.length === 1 ? "" : "s"}, last ${day(list.at(-1).ts)}`;
+        sub.style.cssText = "font-size:13px;color:var(--text-subdued,#b3b3b3)";
+        text.append(title, sub);
+        const show = solstice.ui.button("Show changes", false, safe(() => showChanges(uri)));
+        const stop = solstice.ui.button(
+          "Stop watching",
+          false,
+          safe(async () => {
+            if (await solstice.ui.confirm(`Stop watching ${name}?`, "Its snapshots are deleted. This can't be undone.", "Stop watching")) unwatch(uri);
+          }),
+        );
+        show.setAttribute("aria-label", `Show changes: ${name}`);
+        stop.setAttribute("aria-label", `Stop watching: ${name}`);
+        buttons.push(show, stop);
+        li.append(text, show, stop);
+        ul.append(li);
+      }
+      container.replaceChildren(ul);
+      if (held >= 0) buttons[Math.min(held, buttons.length - 1)].focus();
+    };
+    draw();
+    mounted.add(draw);
+    return () => mounted.delete(draw);
+  }
+
+  solstice.settings?.register?.({
+    file: "playlist-history.js",
+    title: "Watched playlists",
+    render: watchedList,
+    hideCommands: ["playlist-history.changes", "playlist-history.unwatch"],
   });
 
   // Snapshot every watched playlist once Spotify has settled after start.
   setTimeout(async () => {
     let skipped = 0;
-    for (const [uri, name] of watchedOptions()) {
+    for (const [uri, entry] of Object.entries(store.get("snaps", {}))) {
       try {
-        if ((await snapshot(uri, name, true)) === null) skipped++;
+        if ((await snapshot(uri, entry.name, entry)) === null) skipped++;
       } catch (e) {
-        console.warn(`[${NAME}] startup snapshot of ${name} failed`, e?.raw ?? e);
+        console.warn(`[${NAME}] startup snapshot of ${entry.name} failed`, e?.raw ?? e);
       }
     }
     if (skipped) solstice.ui.toast(`${NAME}: skipped ${skipped} snapshot(s), over ${MAX_URIS} tracks in all. Stop watching a big playlist.`);

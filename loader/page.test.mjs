@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
+import { entry } from "./plugin-meta.ts";
 
 const shots = process.argv[2];
 const root = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
@@ -77,6 +78,25 @@ function mock(names, disabled) {
   const platform = { getSettingsAPI: () => any({}), getEqualizerAPI: () => any({ getFilters: async () => [] }), getHistory: () => history, getGraphQLLoader: () => async () => ({ data: {} }), getRegistry: () => ({ resolve: (t) => services.get(t) }) };
   document.getElementById("main")["__reactContainer$x"] = { memoizedProps: { value: platform } };
   document.addEventListener("keydown", (e) => spotify.keys.push(e.key)); // Spotify's shortcuts listen here
+  // The test's own record of which file registered which command and which ones that file hides, to compare the page with.
+  window.registered = { commands: {}, hidden: {} };
+  const caller = () => /\/solstice-ext\/([\w.-]+)/.exec(new Error().stack)?.[1];
+  let loaderApi;
+  Object.defineProperty(window, "solstice", { configurable: true, get: () => loaderApi, set(api) {
+    loaderApi = api;
+    const { commands, settings } = api;
+    const { register } = commands, addSettings = settings.register;
+    commands.register = (c) => {
+      const file = caller() ?? registered.commands[c.id]?.file;
+      registered.commands[c.id] = { file, title: c.title };
+      return register(c);
+    };
+    settings.register = (section) => {
+      const file = section.file?.replace(/(\.js)?$/, ".js") ?? caller();
+      (registered.hidden[file] ??= {})[section.title ?? ""] = section.hideCommands ?? [];
+      return addSettings(section);
+    };
+  } });
   window.logged = [];
   for (const k of ["error", "warn"]) {
     const real = console[k];
@@ -123,8 +143,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 try {
   const portFile = join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 100 && !existsSync(portFile); i++) await wait(100);
-  await wait(200);
+  for (let i = 0; i < 1000 && !(existsSync(portFile) && readFileSync(portFile, "utf8").includes("\n")); i++) await wait(10);
   const port = readFileSync(portFile, "utf8").split("\n")[0];
   const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
   const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -145,28 +164,43 @@ try {
     if (r.exceptionDetails) throw new Error(`${expression}: ${r.exceptionDetails.exception?.description}`);
     return r.result.value;
   };
+  // A frame and a task in the page: its handlers for the last input, their promises and the layout are done, however slow the machine.
+  const settle = () => run(`await new Promise(r=>requestAnimationFrame(()=>setTimeout(r)))`).catch(() => {}); // the page may be reloading
+  // For what takes the page longer (files, timers). Gives up after 10 s, so the check that follows reports what is wrong.
+  const until = async (expression) => {
+    for (const end = Date.now() + 10000; Date.now() < end; await wait(10)) if (await run(expression).catch(() => false)) return;
+  };
   const CODES = { Escape: 27, Tab: 9, Enter: 13, " ": 32, ArrowDown: 40, ArrowUp: 38, End: 35, Home: 36 };
-  const press = async (key, modifiers = 0, code = key === " " ? "Space" : key) => {
+  const send = async (key, modifiers = 0, code = key === " " ? "Space" : key) => {
     const e = { key, code, modifiers, windowsVirtualKeyCode: CODES[key] ?? key.toUpperCase().charCodeAt(0) };
     await cdp("Input.dispatchKeyEvent", { type: "keyDown", ...e, ...(key === "Enter" ? { text: "\r" } : key.length === 1 && !modifiers ? { text: key } : {}) });
     await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...e });
-    await wait(40);
   };
-  const type = async (text) => { for (const c of text) await press(c); };
+  const press = async (...key) => { await send(...key); await settle(); };
+  const type = async (text) => { for (const c of text) await send(c); await settle(); };
   const click = async (sel, n = 0) => {
-    const p = await run(`const el=[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e=>e.offsetParent!==null||e.getClientRects().length)[${n}]; if(!el) throw new Error("nothing to click: "+${JSON.stringify(sel)}); el.scrollIntoView({block:"nearest"}); const r=el.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]`);
+    const p = await run(`const el=[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e=>e.offsetParent!==null||e.getClientRects().length)[${n}]; if(!el) throw new Error("nothing to click: "+${JSON.stringify(sel)}); el.scrollIntoView({block:"nearest"}); const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, top=document.elementFromPoint(x,y); if(!el.contains(top)) throw new Error("covered by "+(top?.id||top?.className||top?.tagName)+": "+${JSON.stringify(sel)}); return [x,y]`);
     for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: "left", clickCount: 1 });
-    await wait(60);
+    await settle();
   };
   const clickText = async (sel, text) => {
     await run(`document.querySelectorAll("[data-hit]").forEach(e=>e.removeAttribute("data-hit")); const el=[...document.querySelectorAll(${JSON.stringify(sel)})].find(e=>e.textContent===${JSON.stringify(text)}&&e.getClientRects().length); if(!el) throw new Error("no "+${JSON.stringify(text)}); el.dataset.hit=""`);
     await click("[data-hit]");
   };
-  const size = (width, height) => cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  const size = async (width, height) => {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await settle();
+    await settle();
+  };
+  // Every plugin file has run (they hold back the load event) and no command was added for 150 ms. The startup banner,
+  // which would cover the reload bar for 4 s, is taken away.
+  const started = async () => {
+    await until(`document.readyState==="complete" && !!window.solstice`);
+    await run(`await solstice.ready; for (let n=-1,since=0; performance.now()-since<150; await new Promise(r=>setTimeout(r,10))) { const now=solstice.commands.list().length; if (now!==n) { n=now; since=performance.now(); } } document.getElementById("solstice-banner")?.remove()`);
+  };
   const go = async (path) => {
     await cdp("Page.navigate", { url: base + path });
-    await wait(1500);
-    await run(`await solstice.ready; await new Promise(r=>setTimeout(r,500));`);
+    await started();
   };
   const shot = async (name) => {
     if (!shots) return;
@@ -180,6 +214,7 @@ try {
     await click("[data-pick]");
     await run(`document.querySelector("[data-pick]")?.removeAttribute("data-pick")`);
   };
+  const described = () => until(`document.querySelector(".solp-row") && !document.querySelector("[data-solstice-page]").textContent.includes("Reading description")`);
   const open = `!!document.querySelector("[data-solstice-page]")`;
   const heading = `document.querySelector(".solp-title h3").textContent`;
   const actions = `[...document.querySelectorAll(".solp-actions button")].map(b=>b.textContent)`;
@@ -193,6 +228,7 @@ try {
   // Opening, placement, keyboard isolation, closing
   await click("#solstice-nav-plugins");
   check("top-bar button opens the page", await run(open));
+  await described();
   is("it sits between the bars", await run(`const r=document.querySelector(".solp").getBoundingClientRect(); return [r.top, Math.round(r.bottom), r.width]`), [64, 820, 1440]);
   check("search has focus", await run(`document.activeElement.type==="search"`));
   check("covered area is out of reach, the bars are not", await run(`document.querySelector(".m").inert && document.querySelector(".s").inert && !document.querySelector(".n").inert && !document.querySelector(".p").closest("[inert]")`));
@@ -222,17 +258,30 @@ try {
 
   // Attribution on the real files
   await click("#solstice-nav-plugins");
-  const owned = await run(`return solstice.commands.list().filter(c=>!c.id.startsWith("solstice.")).length`);
-  let seen = 0;
+  const { commands: all, hidden } = await run(`return registered`);
+  const own = Object.entries(all).filter(([id]) => !id.startsWith("solstice."));
+  is("every command is registered by a plugin file", own.filter(([, c]) => !names.includes(c.file)), []);
+  is("every registered command is in the palette", await run(`return solstice.commands.list().map(c=>c.id).filter(id=>!id.startsWith("solstice.")).sort()`), own.map(([id]) => id).sort());
+  const wrong = [];
   const bare = [];
-  for (const n of await run(`return [...document.querySelectorAll(".solp-row input")].map(i=>i.getAttribute("aria-label"))`)) {
-    await run(`${row(n)} r.querySelector("button").click()`);
+  for (const file of names.filter((n) => n.endsWith(".js"))) {
+    const { title, description } = entry(file, files[file]);
+    // Two files can have the same title (stats.js, stats-dashboard.js): then the description tells them apart.
+    await run(`const rows=[...document.querySelectorAll(".solp-row")].filter(r=>r.querySelector("input").getAttribute("aria-label")===${JSON.stringify(title)});
+      const shown=rows.find(r=>{ r.querySelector("button").click(); return rows.length===1 || document.querySelector(".solp-desc").textContent.toLowerCase()===${JSON.stringify(description.toLowerCase())}; });
+      if(!shown) throw new Error("no row for "+${JSON.stringify(file)})`);
     const got = await run(actions);
-    seen += got.length;
-    if (!got.length) bare.push(n);
+    if (!got.length) bare.push(file);
+    // Every command of this file and of no other, except those its own settings hide.
+    const skip = new Set(Object.values(hidden[file] ?? {}).flat());
+    const want = own.filter(([id, c]) => c.file === file && !skip.has(id)).map(([, c]) => {
+      const rest = c.title.toLowerCase().startsWith(`${title}: `.toLowerCase()) ? c.title.slice(title.length + 2) : c.title;
+      return rest.charAt(0).toUpperCase() + rest.slice(1);
+    });
+    if (JSON.stringify(got.sort()) !== JSON.stringify(want.sort())) wrong.push({ file, missing: want.filter((t) => !got.includes(t)), extra: got.filter((t) => !want.includes(t)), got: got.length, want: want.length });
   }
-  is("every command of the real plugins shows up under exactly one plugin", seen, owned - 1); // zz.flip is hidden on purpose
-  if (shots) console.log(`${owned} commands; without actions: ${bare.join(", ")}`);
+  is("every command is a button on its own plugin's page or hidden by that plugin", wrong, []);
+  if (shots) console.log(`${own.length} commands; without actions: ${bare.join(", ")}`);
 
   // List: search over actions, filter, switches
   await click('.solp input[type="search"]');
@@ -267,11 +316,12 @@ try {
   await pick("Broken one");
   is("a startup error is shown as text", await run(`document.querySelector(".solp-detail .solp-error:not([hidden])").textContent`), "This plugin reported an error: Uncaught Error: no such <b>thing</b>");
   await pick("Zz gone");
+  await described();
   check("a file that can't be loaded says so", await run(`document.querySelector(".solp-detail").textContent.includes("couldn't be loaded") && document.querySelector(".solp-desc").textContent.includes("couldn't be read")`));
 
   // Settings fields and actions
   await pick("Field sampler");
-  await wait(100);
+  await settle();
   is("actions lose the plugin's name; hidden commands are left out", await run(actions), ["Ask", "Fail", "Go to an artist", "Rename"]);
   const field = (label) => `[...document.querySelectorAll(".solp-field")].find(f=>f.querySelector("label").textContent===${JSON.stringify(label)})`;
   const ctl = (label) => `${field(label)}.querySelector("input,select,textarea,button")`;
@@ -281,23 +331,25 @@ try {
   await run(`const c=${ctl("Mode")}; c.value="2"; c.dispatchEvent(new Event("change"))`);
   await run(`const c=${ctl("Volume")}; c.value="55"; c.dispatchEvent(new Event("input")); c.dispatchEvent(new Event("change"))`);
   await run(`const c=${ctl("Snooze")}; c.value="99"; c.dispatchEvent(new Event("change"))`);
-  await wait(60);
+  await settle();
   is("toggle, select and range save; a number out of range doesn't", await run(`return [values.on, values.mode, values.volume, values.minutes]`), [false, 3, 55, 9]);
   check("and says why", await run(`${field("Snooze")}.querySelector(".solp-error").textContent.length>5 && ${ctl("Snooze")}.getAttribute("aria-invalid")==="true"`));
   await run(`const c=${ctl("Name")}; c.focus(); c.select()`);
   await type("bad");
   await press("Tab");
-  await wait(60);
+  await settle();
   is("a refused value shows the message and goes back", await run(`return [${field("Name")}.querySelector(".solp-status").textContent, ${ctl("Name")}.value]`), ["Not saved: that name is taken", "x"]);
   await clickText(".solp-actions button", "Rename");
-  await wait(60);
+  await settle();
   is("values are read again after an action", await run(`${ctl("Name")}.value`), "renamed");
   await clickText(".solp-field button", "Send test");
-  await wait(60);
+  await settle();
   is("button field: status and re-read", await run(`return [${field("Connection")}.querySelector(".solp-status").textContent, ${ctl("Name")}.value]`), ["Sent.", "from test"]);
   await run(`const c=${ctl("Name")}; c.focus(); c.select()`);
   await type("half");
-  await run(`handle.refresh(); solstice.settings.register({ ...section, file: "zz-fields" }); await new Promise(r=>setTimeout(r,200))`);
+  await run(`handle.refresh(); solstice.settings.register({ ...section, file: "zz-fields" })`);
+  await until(`document.activeElement===${ctl("Name")}`);
+  await settle();
   is("registering again keeps focus and typing", await run(`return [document.activeElement===${ctl("Name")}, ${ctl("Name")}.value, document.querySelectorAll(".solp-section").length]`), [true, "half", 1]);
   await clickText(".solp-actions button", "Ask");
   await press("Escape");
@@ -311,11 +363,11 @@ try {
   await pick("Alarm clock");
   check("render cleanup runs on leaving", (await run(`window.cleaned??0`)) === cleaned + 1);
   await pick("Field sampler");
-  await wait(60);
+  await settle();
   await run(`const c=${ctl("Name")}; c.focus(); c.select()`);
   await type("typed");
   await press("Escape");
-  await wait(60);
+  await settle();
   is("closing with Esc saves what was typed", await run(`values.name`), "typed");
   await press("O", 9, "KeyO");
   is("the page reopens at the same plugin", await run(heading), "Field sampler");
@@ -335,10 +387,10 @@ try {
   is("off theme isn't applied", await run(mark), "dusk");
   await click(themeSwitch("Dusk"));
   await click(themeSwitch("Dim"));
-  await wait(200);
+  await until(`${mark}==="dim"`);
   is("a theme switched on live applies", await run(mark), "dim");
   await click(themeSwitch("Dusk"));
-  await wait(200);
+  await until(`${mark}==="dusk"`);
   is("load order is kept: the later file wins again", await run(mark), "dusk");
   check("themes never ask for a reload", await run(`document.querySelector(".solp-reload").hidden`));
   await clickText(".solp-head .sol-btn", "Close");
@@ -349,10 +401,12 @@ try {
   await run(`solstice.plugins()`);
   await pick("Vim keys");
   await click(".solp-title .solp-switch");
+  await run(`window.old=true`);
   await clickText(".solp-reload button", "Reload Spotify");
-  await wait(2000);
-  await run(`await solstice.ready; solstice.plugins()`);
-  await wait(300);
+  await until(`!window.old`);
+  await started();
+  await run(`solstice.plugins()`);
+  await described();
   await pick("Vim keys");
   check("Reload reloads, and the switched-on plugin runs", await run(`document.querySelector(".solp-reload").hidden && document.querySelector(".solp-title input").checked && !!document.querySelector('script[src$="vim-keys.js"]')`));
   await run(`document.querySelector(".solp-head .sol-btn").click()`);

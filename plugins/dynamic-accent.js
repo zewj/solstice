@@ -136,23 +136,42 @@
     }
   }
 
+  function setOn(next) {
+    if (typeof next !== "boolean") throw new Error("Choose on or off.");
+    store.set("on", next);
+    on = next;
+    lastUrl = null;
+    if (on) update(solstice.player.state());
+    else document.getElementById(STYLE_ID)?.remove();
+    register();
+  }
+
   function register() {
     solstice.commands.register({
       id: "dynamic-accent.toggle",
       title: on ? "Dynamic accent: turn off" : "Dynamic accent: turn on",
       keywords: "color colour album art theme",
       run: () => {
-        on = !on;
-        store.set("on", on);
-        lastUrl = null;
-        if (on) update(solstice.player.state());
-        else document.getElementById(STYLE_ID)?.remove();
+        setOn(!on);
+        settings?.refresh();
         solstice.ui.toast(on ? "Dynamic accent on" : "Dynamic accent off");
-        register();
       },
     });
   }
 
   register();
+  const settings = solstice.settings?.register?.({
+    file: "dynamic-accent.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Match the album art",
+        help: "Seasonal themes changes the same colors, so use only one of them.",
+        get: () => on,
+        set: setOn,
+      },
+    ],
+    hideCommands: ["dynamic-accent.toggle"],
+  });
   solstice.player.onChange(update);
 })();

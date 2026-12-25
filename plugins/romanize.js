@@ -163,14 +163,20 @@
     solstice.ui.dialog({ title: `Romanized: ${item.name}`, body, width: "min(560px,92vw)" });
   }
 
+  function setOn(v) {
+    store.set("on", v);
+    window.dispatchEvent(new Event("solstice:romanize"));
+  }
+
+  let settings;
   solstice.commands.register({
     id: "romanize.toggle",
     title: "Romanize: toggle romanized lines",
     keywords: "romaji romanization korean japanese lyrics",
     run() {
       const now = !on();
-      store.set("on", now);
-      window.dispatchEvent(new Event("solstice:romanize"));
+      setOn(now);
+      settings?.refresh();
       const viewOpen = document.getElementById("solstice-lyrics-view") || document.getElementById("solstice-karaoke");
       if (now && !viewOpen) return showOwn();
       toast(now ? "on" : "off");
@@ -181,5 +187,18 @@
     title: "Romanize: show romanized lyrics",
     keywords: "romaji romanization korean japanese lyrics",
     run: showOwn,
+  });
+  settings = solstice.settings?.register?.({
+    file: "romanize.js",
+    fields: [
+      {
+        type: "toggle",
+        label: "Show romanized lines",
+        help: "Under each Japanese or Korean line in the Lyrics and Karaoke views. Kanji stay as written, and Chinese isn't supported.",
+        get: on,
+        set: setOn,
+      },
+    ],
+    hideCommands: ["romanize.toggle"],
   });
 })();

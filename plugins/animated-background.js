@@ -6,12 +6,16 @@
 
   // Spotify's DOM, not a stable API: check these live after each Spotify update.
   const SEL = { main: ".Root__main-view" };
-  // Main-view surfaces keep 82% of their color over the art; white and #b3b3b3 text still pass AA on the worst (white) art.
-  const OPACITY = 0.82;
+  // How much of their color main-view surfaces keep over the art. At the default, white and #b3b3b3 text still pass AA on
+  // the worst (white) art; lower values don't guarantee that.
+  const OPACITY = { min: 0.7, max: 0.95, default: 0.82 };
 
   const store = solstice.storage("animated-background");
   const STYLE_ID = "solstice-animated-background";
   let on = store.get("on", false); // opt-in: changes how Spotify looks
+  const validOpacity = (n) => typeof n === "number" && n >= OPACITY.min && n <= OPACITY.max;
+  let opacity = store.get("opacity", OPACITY.default);
+  if (!validOpacity(opacity)) opacity = OPACITY.default;
 
   const artUrl = (item) => {
     const imgs = item?.images?.length ? item.images : item?.album?.images || [];
@@ -24,7 +28,7 @@
     const el = document.querySelector(".encore-dark-theme") || document.body;
     const m = getComputedStyle(el).getPropertyValue("--background-base").trim().match(/^#([0-9a-f]{6})$/i);
     const rgb = m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : [18, 18, 18];
-    return `rgb(${rgb.join(" ")} / ${OPACITY})`;
+    return rgb.join(" ");
   }
 
   function apply(state) {
@@ -39,7 +43,7 @@
       style.dataset.base = base;
       style.textContent = `
 ${SEL.main} { position: relative; isolation: isolate; overflow: hidden; }
-${SEL.main}, ${SEL.main}${SEL.main} .encore-base-set { --background-base: ${base}; }
+${SEL.main}, ${SEL.main}${SEL.main} .encore-base-set { --background-base: rgb(${base} / ${opacity}); }
 ${SEL.main}::before {
   content: ""; position: absolute; inset: -15%; z-index: -1; pointer-events: none;
   background: center / cover url(${JSON.stringify(url)}); filter: blur(60px) saturate(1.2);
@@ -57,21 +61,48 @@ ${SEL.main}::before {
     }
   }
 
+  function setOn(value) {
+    store.set("on", value);
+    on = value;
+    apply(solstice.player.state());
+    register();
+  }
+
   function register() {
     solstice.commands.register({
       id: "animated-background.toggle",
       title: on ? "Animated background: turn off" : "Animated background: turn on",
       keywords: "blur album art backdrop",
       run: () => {
-        on = !on;
-        store.set("on", on);
-        apply(solstice.player.state());
+        setOn(!on);
+        page?.refresh?.();
         solstice.ui.toast(on ? "Animated background on" : "Animated background off");
-        register();
       },
     });
   }
 
   register();
+  const page = solstice.settings?.register?.({
+    file: "animated-background.js",
+    fields: [
+      { type: "toggle", label: "Show album art behind the main view", get: () => on, set: setOn },
+      {
+        type: "range",
+        label: "Cover tint",
+        help: "Lower shows more of the art, but text gets harder to read.",
+        min: OPACITY.min,
+        max: OPACITY.max,
+        step: 0.01,
+        get: () => opacity,
+        set(value) {
+          if (!validOpacity(value)) throw new Error(`Choose a value from ${OPACITY.min} to ${OPACITY.max}.`);
+          store.set("opacity", value);
+          opacity = value;
+          apply(solstice.player.state());
+        },
+      },
+    ],
+    hideCommands: ["animated-background.toggle"],
+  });
   solstice.player.onChange(apply);
 })();

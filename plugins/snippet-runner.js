@@ -19,7 +19,9 @@
       solstice.ui.toast(`Snippets couldn't be saved: ${e?.message ?? e}`, 6000);
       return false;
     }
+    const gone = snippets.filter((s) => s.kind === "js" && next.find((x) => x.id === s.id)?.kind !== "js");
     snippets = next;
+    for (const s of gone) solstice.commands.unregister?.(`snippet-runner.run.${s.id}`);
     applyCss();
     return true;
   }
@@ -54,7 +56,7 @@
         id: `snippet-runner.run.${s.id}`,
         title: `Snippet runner: run ${s.name}`,
         keywords: "snippet script js",
-        // There is no unregister, so the command of a snippet that was deleted or turned into CSS stays until restart.
+        // On a loader without commands.unregister, the command of a snippet that was deleted or turned into CSS stays until restart.
         run: () => {
           const now = find(s.id);
           if (now?.kind === "js") run(now);
@@ -66,10 +68,32 @@
 
   const field = "width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid var(--essential-subdued,#7c7c7c);background:var(--background-base,#121212);color:inherit;font:inherit";
 
-  function manage() {
+  let page = null; // the manager on the plugin's page, while that is open
+
+  /** The manager for the dialog, or for the plugin's page. */
+  function buildManager(onPage) {
+    const h = onPage ? "h5" : "h3";
+    const end = onPage ? "-page" : ""; // the dialog can open over the page: ids must differ
+    const note = onPage ? "" : ";padding:10px 12px;border:2px solid var(--text-base,#fff);border-radius:8px";
+    const fields = ["name", "kind", "code"].map((k) => `#solstice-snip-${k}${end}`);
     const body = document.createElement("div");
     body.className = "solstice-snippets";
     let editing = null;
+    let clean = []; // the form as last drawn, to tell unsaved typing apart
+    const values = () => fields.map((f) => body.querySelector(f).value);
+    const put = (next) => {
+      if (!save(next)) return false;
+      if (!onPage) page?.redraw();
+      return true;
+    };
+    /** Draws the current snippets again and keeps unsaved typing. */
+    const redraw = () => {
+      const draft = values();
+      const dirty = draft.some((v, i) => v !== clean[i]);
+      editing = (editing && find(editing.id)) ?? null;
+      render();
+      if (dirty) fields.forEach((f, i) => (body.querySelector(f).value = draft[i]));
+    };
 
     const render = () => {
       body.innerHTML = `
@@ -80,18 +104,18 @@
   .solstice-snippets li .name { flex: 1; min-width: 140px; overflow-wrap: anywhere; }
   .solstice-snippets label { cursor: pointer; }
 </style>
-<p role="note" style="margin:0 0 16px;padding:10px 12px;border:2px solid var(--text-base,#fff);border-radius:8px"><strong>Warning:</strong> ${WARNING}</p>
-<h3 style="margin:0 0 8px;font-size:15px">Saved snippets</h3>
+<p role="note" style="margin:0 0 16px${note}"><strong>Warning:</strong> ${WARNING}</p>
+<${h} style="margin:0 0 8px;font-size:15px">Saved snippets</${h}>
 <ul></ul>
-<h3 style="margin:0 0 8px;font-size:15px" id="solstice-snip-form-title"></h3>
+<${h} style="margin:0 0 8px;font-size:15px" class="form-title"></${h}>
 <div style="display:grid;gap:8px">
-  <label for="solstice-snip-name">Name</label>
-  <input id="solstice-snip-name" autocomplete="off" style="${field}">
-  <label for="solstice-snip-kind">Type</label>
-  <select id="solstice-snip-kind" style="${field}"><option value="js">JavaScript</option><option value="css">CSS</option></select>
-  <label for="solstice-snip-code">Code</label>
-  <textarea id="solstice-snip-code" rows="8" spellcheck="false" style="${field};font:13px/1.5 Consolas,monospace;resize:vertical"></textarea>
-  <p id="solstice-snip-error" aria-live="polite" style="margin:0"></p>
+  <label for="solstice-snip-name${end}">Name</label>
+  <input id="solstice-snip-name${end}" autocomplete="off" style="${field}">
+  <label for="solstice-snip-kind${end}">Type</label>
+  <select id="solstice-snip-kind${end}" style="${field}"><option value="js">JavaScript</option><option value="css">CSS</option></select>
+  <label for="solstice-snip-code${end}">Code</label>
+  <textarea id="solstice-snip-code${end}" rows="8" spellcheck="false" style="${field};font:13px/1.5 Consolas,monospace;resize:vertical"></textarea>
+  <p class="error" aria-live="polite" style="margin:0"></p>
   <div class="actions" style="display:flex;gap:8px;justify-content:flex-end"></div>
 </div>`;
       const list = body.querySelector("ul");
@@ -109,7 +133,7 @@
         box.checked = !!s.auto;
         box.style.cssText = "margin:0 6px 0 0;cursor:pointer";
         box.onchange = () => {
-          if (!save(snippets.map((x) => (x.id === s.id ? { ...x, auto: box.checked } : x)))) box.checked = !box.checked;
+          if (!put(snippets.map((x) => (x.id === s.id ? { ...x, auto: box.checked } : x)))) box.checked = !box.checked;
         };
         auto.append(box, s.kind === "js" ? "Run at startup" : "Applied");
         li.append(name, auto);
@@ -118,7 +142,7 @@
           solstice.ui.button("Edit", false, () => {
             editing = s;
             render();
-            body.querySelector("#solstice-snip-name").focus();
+            body.querySelector(fields[0]).focus();
           }),
           solstice.ui.button("Delete", false, () =>
             solstice.ui.dialog({
@@ -131,14 +155,10 @@
                   primary: true,
                   onClick: (close) => {
                     close();
-                    if (!save(snippets.filter((x) => x.id !== s.id))) return;
-                    const wasEditing = editing?.id === s.id;
-                    if (wasEditing) editing = null;
-                    const fields = ["name", "kind", "code"].map((k) => `#solstice-snip-${k}`);
-                    const draft = fields.map((f) => body.querySelector(f).value);
-                    render();
-                    if (!wasEditing) fields.forEach((f, i) => (body.querySelector(f).value = draft[i])); // unsaved work on another snippet
-                    body.querySelector("#solstice-snip-name").focus(); // the Delete button that had focus is gone
+                    if (!put(snippets.filter((x) => x.id !== s.id))) return;
+                    if (editing?.id === s.id) (editing = null), render();
+                    else redraw(); // unsaved work on another snippet
+                    body.querySelector(fields[0]).focus(); // the Delete button that had focus is gone
                   },
                 },
               ],
@@ -149,29 +169,28 @@
       }
 
       const $ = (id) => body.querySelector(id);
-      $("#solstice-snip-form-title").textContent = editing ? `Edit "${editing.name}"` : "Add a snippet";
+      $(".form-title").textContent = editing ? `Edit "${editing.name}"` : "Add a snippet";
       if (editing) {
-        $("#solstice-snip-name").value = editing.name;
-        $("#solstice-snip-kind").value = editing.kind;
-        $("#solstice-snip-code").value = editing.code;
+        [editing.name, editing.kind, editing.code].forEach((v, i) => ($(fields[i]).value = v));
       }
+      clean = values();
       const actions = $(".actions");
       if (editing) actions.append(solstice.ui.button("Cancel edit", false, () => ((editing = null), render())));
       actions.append(
         solstice.ui.button(editing ? "Save changes" : "Add snippet", true, () => {
-          const name = $("#solstice-snip-name").value.trim();
-          const code = $("#solstice-snip-code").value;
+          const [rawName, kind, code] = values();
+          const name = rawName.trim();
           if (!name || !code.trim()) {
-            $("#solstice-snip-error").textContent = "Give the snippet a name and some code.";
+            $(".error").textContent = "Give the snippet a name and some code.";
             return;
           }
-          const data = { name, kind: $("#solstice-snip-kind").value, code };
+          const data = { name, kind, code };
           // A new type starts switched off: an applied stylesheet must not become code that runs at startup.
           const edit = (x) => ({ ...x, ...data, auto: x.kind === data.kind && x.auto });
           const next = editing
             ? snippets.map((x) => (x.id === editing.id ? edit(x) : x))
             : [...snippets, { id: Date.now().toString(36), auto: false, ...data }];
-          if (!save(next)) return; // the form keeps the text
+          if (!put(next)) return; // the form keeps the text
           editing = null;
           register();
           render();
@@ -181,12 +200,25 @@
     };
 
     render();
-    const { el } = solstice.ui.dialog({ title: "Snippets", body, width: "min(640px,92vw)" });
+    return { body, redraw };
+  }
+
+  function manage() {
+    const { el } = solstice.ui.dialog({ title: "Snippets", body: buildManager(false).body, width: "min(640px,92vw)" });
     el.querySelector("#solstice-snip-name")?.focus();
   }
 
   applyCss();
   register();
+  solstice.settings?.register?.({
+    file: "snippet-runner.js",
+    render(container) {
+      page = buildManager(true);
+      container.append(page.body);
+      return () => (page = null);
+    },
+    hideCommands: ["snippet-runner.manage"],
+  });
 
   // A startup snippet that hangs or reloads Spotify would lock you out of this dialog, so sit out one start
   // after three in a row that didn't last 10 s.

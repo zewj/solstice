@@ -1,5 +1,5 @@
 // Webhooks: POSTs a JSON event to your URLs when a track starts, pauses or resumes.
-//   Palette: "Webhooks: settings". Sends nothing until you add a URL.
+//   Settings: on its Solstice page, or palette "Webhooks: settings". Sends nothing until you add a URL.
 (async () => {
   await solstice.ready;
   const NAME = "Webhooks";
@@ -21,9 +21,11 @@
     try {
       return new URL(s).host;
     } catch {
-      return s; // not a URL, so there's no credential to hide
+      return ""; // may still hold a token, e.g. when only the https:// is missing
     }
   };
+  // How messages name a URL: by position and host, since the path or query can hold a token.
+  const name = (u, i) => `URL ${i + 1}${host(u) && ` (${host(u)})`}`;
 
   const payload = (event, s) => ({
     event,
@@ -86,8 +88,16 @@
     }
   }
 
-  function settings() {
+  // The form, for the dialog and the Solstice page. sendTest() and save() report problems in the form; save() returns what it did, or "".
+  function form() {
     const field = "display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:8px;border-radius:6px;border:1px solid var(--essential-subdued,#7c7c7c);background:var(--background-base,#121212);color:inherit;font:inherit";
+    const checkbox = (text) => {
+      const l = document.createElement("label");
+      l.style.cssText = "display:flex;gap:6px;align-items:center;cursor:pointer;margin-top:6px";
+      const c = Object.assign(document.createElement("input"), { type: "checkbox" });
+      l.append(c, text);
+      return [l, c];
+    };
     const body = document.createElement("div");
     const label = document.createElement("label");
     label.textContent = "URLs, one per line (http or https)";
@@ -95,19 +105,19 @@
     area.rows = 4;
     area.spellcheck = false;
     area.placeholder = "https://example.com/hook";
-    area.value = store.get("urls", []).join("\n");
     area.style.cssText = field;
     label.append(area);
+
+    // Saved URLs can hold tokens, so they start as dots.
+    const [showLabel, show] = checkbox("Show URLs");
+    const mask = () => (area.style.webkitTextSecurity = show.checked ? "none" : "disc");
+    show.onchange = mask;
 
     const set = document.createElement("fieldset");
     set.style.cssText = "border:0;padding:0;margin:16px 0 0;display:flex;gap:16px;flex-wrap:wrap";
     set.append(Object.assign(document.createElement("legend"), { textContent: "Send on" }));
-    const ev = store.get("events", { start: true, pause: true, resume: true });
     const boxes = Object.entries(EVENTS).map(([k, text]) => {
-      const l = document.createElement("label");
-      l.style.cssText = "display:flex;gap:6px;align-items:center;cursor:pointer;margin-top:6px";
-      const c = Object.assign(document.createElement("input"), { type: "checkbox", checked: !!ev[k] });
-      l.append(c, text);
+      const [l, c] = checkbox(text);
       set.append(l);
       return [k, c];
     });
@@ -120,35 +130,83 @@
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.style.cssText = "margin:12px 0 0;white-space:pre-wrap";
-    body.append(label, set, note, status);
+    body.append(label, showLabel, set, note, status);
+
+    const load = () => {
+      const urls = store.get("urls", []), ev = store.get("events", { start: true, pause: true, resume: true });
+      area.value = urls.join("\n");
+      for (const [k, c] of boxes) c.checked = !!ev[k];
+      show.checked = !urls.length;
+      mask();
+      status.textContent = "";
+    };
+    load();
 
     const read = () => [...new Set(area.value.split("\n").map((s) => s.trim()).filter(Boolean))];
-    const bad = () => read().filter(problem).map((u) => `${host(u)}: ${problem(u)}`);
+    const valid = () => {
+      const bad = read().flatMap((u, i) => (problem(u) ? `${name(u, i)}: ${problem(u)}` : []));
+      if (bad.length) status.textContent = `Can't use: ${bad.join("; ")}`;
+      return !bad.length;
+    };
+    return {
+      body,
+      status,
+      load,
+      async sendTest() {
+        if (!valid()) return;
+        if (!read().length) return void (status.textContent = "Add a URL first.");
+        status.textContent = "Sending…";
+        const lines = await Promise.all(read().map(async (u, i) => `${name(u, i)}: ${await test(u)}`));
+        status.textContent = lines.join("\n");
+      },
+      save() {
+        if (!valid()) return "";
+        const urls = read();
+        store.set("urls", urls);
+        store.set("events", Object.fromEntries(boxes.map(([k, c]) => [k, c.checked])));
+        page?.load(); // also after a save in the dialog, or the page would keep the old values
+        return urls.length ? `sending to ${urls.length} URL${urls.length > 1 ? "s" : ""}` : "off (no URLs)";
+      },
+    };
+  }
+
+  let page = null; // the form on the Solstice page while that is open
+  solstice.settings?.register?.({
+    file: "webhooks.js",
+    render(container) {
+      const f = (page = form());
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:16px";
+      const save = () => {
+        const done = f.save();
+        if (done) f.status.textContent = `Saved: ${done}.`;
+      };
+      row.append(solstice.ui.button("Save", true, save), solstice.ui.button("Send test", false, f.sendTest));
+      container.append(f.body, row);
+      return () => {
+        if (page === f) page = null;
+      };
+    },
+    hideCommands: ["webhooks.settings"],
+  });
+
+  function settings() {
+    const f = form();
     solstice.ui.dialog({
       title: "Webhooks",
-      body,
+      body: f.body,
       width: "min(560px,90vw)",
       buttons: [
-        {
-          label: "Send test",
-          onClick: async () => {
-            if (bad().length) return void (status.textContent = `Can't use: ${bad().join("; ")}`);
-            if (!read().length) return void (status.textContent = "Add a URL first.");
-            status.textContent = "Sending…";
-            const lines = await Promise.all(read().map(async (u) => `${u}: ${await test(u)}`));
-            status.textContent = lines.join("\n");
-          },
-        },
+        { label: "Send test", onClick: f.sendTest },
         { label: "Cancel" },
         {
           label: "Save",
           primary: true,
           onClick: (close) => {
-            if (bad().length) return void (status.textContent = `Can't use: ${bad().join("; ")}`);
-            store.set("urls", read());
-            store.set("events", Object.fromEntries(boxes.map(([k, c]) => [k, c.checked])));
+            const done = f.save();
+            if (!done) return;
             close();
-            toast(read().length ? `sending to ${read().length} URL${read().length > 1 ? "s" : ""}` : "off (no URLs)");
+            toast(done);
           },
         },
       ],

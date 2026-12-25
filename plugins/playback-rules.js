@@ -1,7 +1,7 @@
 // Playback rules: per playlist or album, a crossfade length or forced gapless (crossfade and Automix off); your own settings come back elsewhere.
 // Turn rules off before disabling this plugin, otherwise your own settings come back only when it runs again.
 // Palette: "Playback rules: set crossfade / clear crossfade / force gapless / stop forcing gapless (for what's playing)",
-// "... live and mix albums on/off", "... list". Does nothing until a rule exists.
+// "... live and mix albums on/off", "... list". The plugin's page edits and removes rules. Does nothing until a rule exists.
 (async () => {
   await solstice.ready;
   const NAME = "Playback rules";
@@ -104,7 +104,105 @@
     else delete rules[uri];
     store.set("rules", rules);
     resync();
+    lists.forEach((draw) => draw());
   };
+  const setLiveMix = (on) => {
+    store.set("liveMix", on);
+    resync();
+  };
+  const readMs = (input) => {
+    const sec = Number(input.value);
+    return input.value.trim() === "" || !(sec >= 0 && sec <= 12) ? null : Math.round(sec) * 1000;
+  };
+
+  const lists = new Set(); // redraws of the rule lists on screen
+
+  function ruleList(container) {
+    const el = (tag, props, css = "", ...children) => {
+      const e = Object.assign(document.createElement(tag), props);
+      e.style.cssText = css;
+      e.append(...children);
+      return e;
+    };
+    const subdued = "color:var(--text-subdued,#b3b3b3);font-size:13px";
+    const ul = el("ul", {}, "list-style:none;margin:0;padding:0");
+    const empty = el("p", { tabIndex: -1, textContent: "No rules yet. Play a playlist or album, then set a crossfade or force gapless with the actions on this page." }, subdued);
+    container.append(el("h5", { textContent: "Playlists and albums" }), ul, empty);
+    const rows = new Map(); // context uri -> row
+
+    function addRow(uri, name) {
+      const mode = el("select", {}, "", el("option", { value: "crossfade", textContent: "Crossfade" }), el("option", { value: "gapless", textContent: "Gapless" }));
+      mode.setAttribute("aria-label", `Rule for ${name}`);
+      const secs = el("input", { type: "number", min: "0", max: "12", step: "1", title: "0 turns crossfade off" }, "width:72px");
+      secs.setAttribute("aria-label", `Crossfade for ${name}, in seconds (0 turns it off)`);
+      const length = el("span", {}, "", secs, el("span", { textContent: "seconds" }, subdued));
+      const status = el("p", {}, "flex-basis:100%;margin:0;font-size:13px;color:var(--text-negative,#f3727f)");
+      status.setAttribute("role", "status");
+      const change = (rule) => {
+        row.shown = null; // show the stored value again, also when the new one is refused
+        status.textContent = "";
+        try {
+          if (rule && rule.ms === null) throw new Error("Pick 0 to 12 seconds.");
+          setRule(uri, rule);
+        } catch (e) {
+          status.textContent = e.message;
+          draw();
+        }
+      };
+      mode.onchange = () => change(mode.value === "gapless" ? { gapless: true, name } : { ms: 5000, name });
+      secs.onchange = () => change({ ms: readMs(secs), name });
+      const remove = solstice.ui.button("Remove", false, () => change(null));
+      remove.setAttribute("aria-label", `Remove rule for ${name}`);
+      const li = el("li", {}, "display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--decorative-subdued,#292929)",
+        el("span", { textContent: name }, "flex:1 1 180px;min-width:0;overflow-wrap:anywhere"), mode, length, remove, status);
+      const row = { li, mode, secs, length, remove, shown: null };
+      rows.set(uri, row);
+      ul.append(li);
+      return row;
+    }
+
+    // Rows stay in place: replacing them would drop keyboard focus and swallow a click that also commits a number.
+    function draw() {
+      const rules = store.get("rules", {});
+      const before = [...rows.keys()];
+      for (const [i, uri] of before.entries()) {
+        if (rules[uri]) continue;
+        const { li } = rows.get(uri);
+        const focused = li.contains(document.activeElement);
+        li.remove();
+        rows.delete(uri);
+        const near = before.slice(i + 1).find((u) => rules[u]) ?? before.slice(0, i).reverse().find((u) => rules[u]);
+        empty.style.display = near ? "none" : "";
+        if (focused) (near ? rows.get(near).remove : empty).focus();
+      }
+      for (const [uri, r] of Object.entries(rules)) {
+        const row = rows.get(uri) ?? addRow(uri, r.name || uri);
+        const now = JSON.stringify(r);
+        if (row.shown === now) continue; // keeps a number being typed
+        row.shown = now;
+        row.mode.value = r.gapless ? "gapless" : "crossfade";
+        row.secs.value = r.gapless ? "" : String(r.ms / 1000);
+        row.length.style.cssText = `display:${r.gapless ? "none" : "flex"};align-items:center;gap:8px`;
+      }
+      empty.style.display = rows.size ? "none" : "";
+    }
+    draw();
+    lists.add(draw);
+    return () => lists.delete(draw);
+  }
+
+  const page = solstice.settings?.register?.({
+    file: "playback-rules.js",
+    fields: [{
+      type: "toggle",
+      label: "Gapless for live and mix albums",
+      help: 'Albums with "Live" or "Mix" in the name play without crossfade or Automix, unless they have their own rule.',
+      get: () => store.get("liveMix", false),
+      set: setLiveMix,
+    }],
+    render: ruleList,
+    hideCommands: ["playback-rules.livemix", "playback-rules.list"],
+  });
 
   solstice.commands.register({
     id: "playback-rules.crossfade",
@@ -125,11 +223,11 @@
       label.style.cssText = "display:grid;gap:4px;font-size:13px;color:var(--text-subdued,#b3b3b3)";
       label.append(`Crossfade for "${ctxName(s)}", in seconds (0 turns it off here)`, input);
       const ok = (close) => {
-        const sec = Number(input.value);
-        if (input.value.trim() === "" || !(sec >= 0 && sec <= 12)) return toast("pick 0 to 12 seconds");
+        const ms = readMs(input);
+        if (ms === null) return toast("pick 0 to 12 seconds");
         close();
-        setRule(uri, { ms: Math.round(sec) * 1000, name: ctxName(s) });
-        toast(`${Math.round(sec)} s for "${ctxName(s)}"`);
+        setRule(uri, { ms, name: ctxName(s) });
+        toast(`${ms / 1000} s for "${ctxName(s)}"`);
       };
       input.addEventListener("keydown", (e) => e.key === "Enter" && ok(d.close));
       const d = solstice.ui.dialog({ title: "Crossfade for this playlist", body: label, buttons: [{ label: "Cancel" }, { label: "Save", primary: true, onClick: ok }] });
@@ -179,8 +277,8 @@
     title: "Playback rules: live and mix albums on/off",
     run() {
       const on = !store.get("liveMix", false);
-      store.set("liveMix", on);
-      resync();
+      setLiveMix(on);
+      page?.refresh();
       toast(on ? "forcing gapless on albums named Live or Mix" : "live and mix albums use your own settings");
     },
   });

@@ -242,17 +242,43 @@
     return tags;
   };
 
+  const tagText = (tag, tracks) => `#${tag} (${Object.keys(tracks).length})`;
+  const lists = new Set(); // redraws the tag list on the Solstice page while it is shown
+  const saveTags = (tags) => {
+    if (!save("tags", tags)) return false;
+    for (const draw of lists) draw();
+    return true;
+  };
+
   const pickTag = async (title, ok) => {
     const tags = loadTags();
     const names = Object.keys(tags).sort();
     if (!names.length) return solstice.ui.toast(`${NAME}: no tags yet`), null;
-    const v = await form(title, [{ key: "tag", label: "Tag", options: names.map((n) => [n, `#${n} (${Object.keys(tags[n]).length})`]) }], ok);
+    const v = await form(title, [{ key: "tag", label: "Tag", options: names.map((n) => [n, tagText(n, tags[n])]) }], ok);
     return v && [v.tag, tags[v.tag]];
   };
   const queueTag = async (tag, tracks) => {
     const uris = Object.keys(tracks);
     await solstice.player.queue(...uris);
     solstice.ui.toast(`${NAME}: queued ${uris.length} tracks tagged #${tag}`);
+  };
+
+  const showTag = (tag, tracks) =>
+    solstice.ui.dialog({
+      title: `#${tag}`,
+      body: listBody(`${Object.keys(tracks).length} tracks`, Object.values(tracks)),
+      buttons: [
+        { label: "Close" },
+        { label: "Queue all", primary: true, onClick: (close) => (close(), safe(() => queueTag(tag, tracks))()) },
+      ],
+    });
+  const deleteTag = async (tag, tracks) => {
+    const n = Object.keys(tracks).length;
+    const text = `This removes the tag from ${n} ${n === 1 ? "track" : "tracks"}. The tracks themselves stay where they are.`;
+    if (!(await solstice.ui.confirm(`Delete #${tag}?`, text, "Delete tag"))) return false;
+    const tags = loadTags(); // read again: it may have changed while the question was open
+    delete tags[tag];
+    return saveTags(tags);
   };
 
   solstice.commands.register({
@@ -271,7 +297,7 @@
       for (const t of current) if (!wanted.includes(t)) delete tags[t][item.uri];
       for (const t of wanted) (tags[t] ??= {})[item.uri] = text;
       for (const t of Object.keys(tags)) if (!Object.keys(tags[t]).length) delete tags[t];
-      if (save("tags", tags)) solstice.ui.toast(`${NAME}: ${wanted.length ? wanted.map((t) => `#${t}`).join(" ") : "no tags"} on ${text}`);
+      if (saveTags(tags)) solstice.ui.toast(`${NAME}: ${wanted.length ? wanted.map((t) => `#${t}`).join(" ") : "no tags"} on ${text}`);
     }),
   });
 
@@ -282,15 +308,7 @@
     run: safe(async () => {
       const picked = await pickTag("List tracks by tag", "Show");
       if (!picked) return;
-      const [tag, tracks] = picked;
-      solstice.ui.dialog({
-        title: `#${tag}`,
-        body: listBody(`${Object.keys(tracks).length} tracks`, Object.values(tracks)),
-        buttons: [
-          { label: "Close" },
-          { label: "Queue all", primary: true, onClick: (close) => (close(), safe(() => queueTag(tag, tracks))()) },
-        ],
-      });
+      showTag(...picked);
     }),
   });
 
@@ -302,5 +320,54 @@
       const picked = await pickTag("Queue every track with a tag", "Queue");
       if (picked) await queueTag(...picked);
     }),
+  });
+
+  solstice.settings?.register?.({
+    file: "tag-system.js",
+    title: "Your tags",
+    hideCommands: ["tag-system.list", "tag-system.queue"],
+    render(container) {
+      const list = document.createElement("ul");
+      list.setAttribute("role", "list"); // list-style:none would hide that it is one
+      list.setAttribute("aria-label", "Your tags");
+      list.tabIndex = -1; // takes the focus when the last tag is deleted
+      list.style.cssText = "margin:0;padding:0;list-style:none";
+      const draw = () => {
+        const tags = loadTags();
+        const rows = Object.keys(tags).sort().map((tag) => {
+          const tracks = tags[tag];
+          const row = document.createElement("li");
+          row.style.cssText =
+            "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--decorative-subdued,#292929)";
+          const name = document.createElement("span");
+          name.textContent = tagText(tag, tracks);
+          name.style.cssText = "flex:1 1 140px;min-width:0;overflow-wrap:anywhere";
+          const action = (text, fn) => {
+            const b = solstice.ui.button(text, false, safe(fn));
+            b.setAttribute("aria-label", `${text} #${tag}`);
+            return b;
+          };
+          const remove = async () => {
+            const at = [...list.children].indexOf(row);
+            if (!(await deleteTag(tag, tracks))) return;
+            const next = list.children[Math.min(at, list.children.length - 1)];
+            (next?.querySelector("button:last-of-type") ?? list).focus();
+          };
+          row.append(name, action("Show", () => showTag(tag, tracks)), action("Queue", () => queueTag(tag, tracks)), action("Delete", remove));
+          return row;
+        });
+        if (!rows.length) {
+          const empty = document.createElement("li");
+          empty.textContent = "No tags yet. Play a track, then use Tag current track.";
+          empty.style.cssText = "color:var(--text-subdued,#b3b3b3)";
+          rows.push(empty);
+        }
+        list.replaceChildren(...rows);
+      };
+      draw();
+      lists.add(draw);
+      container.append(list);
+      return () => lists.delete(draw);
+    },
   });
 })();

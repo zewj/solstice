@@ -1,4 +1,4 @@
-use solstice::{apply, default_spa, ext_dir, home, restore, startup_warning, status, Res};
+use solstice::{apply, default_spa, ext_dir, home, restore, startup_warning, status, themes_dir, Res};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
@@ -13,7 +13,7 @@ const USAGE: &str = "usage: solstice <install|uninstall|apply|restore|status> [-
   play, pause, toggle, next, prev   control the running Spotify (needs install)
   now        print the current track as \"Artist - Title\"
 
-Themes and extensions: put *.css and *.js files in %APPDATA%\\solstice\\extensions.
+Themes: put *.css files in %APPDATA%\\solstice\\themes. Plugins: put *.js files in %APPDATA%\\solstice\\extensions.
 After install they are picked up automatically; restart Spotify to see changes.";
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -158,7 +158,9 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
                 .map_err(|e| format!("{WATCH_EXE} must sit next to solstice.exe: {e}"))?,
         ]
     };
+    let themes = themes_dir()?;
     fs::create_dir_all(&ext)?;
+    fs::create_dir_all(&themes)?;
     let ok = reg(&["add", RUN_KEY, "/v", "Solstice", "/t", "REG_SZ", "/f", "/d", &run])?;
     if !ok {
         return Err("couldn't add Solstice to startup (reg add failed)".into());
@@ -179,7 +181,7 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
     }
     apply(spa, &ext)?;
     println!("installed to {}; Solstice will re-patch Spotify after updates", bin.display());
-    println!("put themes (*.css) and extensions (*.js) in {}", ext.display());
+    println!("put themes (*.css) in {} and plugins (*.js) in {}", themes.display(), ext.display());
     Ok(())
 }
 

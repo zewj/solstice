@@ -62,10 +62,16 @@
   }
 
   function set(next) {
+    if (next !== "auto" && next !== "off" && !Object.hasOwn(PALETTES, next)) throw new Error("Pick one of the listed themes.");
+    store.set("mode", next);
     mode = next;
-    store.set("mode", mode);
     apply();
     register();
+  }
+
+  function choose(next) {
+    set(next);
+    settings?.refresh();
     const now = mode === "auto" ? `${PALETTES[byDate()].name} (by date)` : PALETTES[mode]?.name || "off";
     solstice.ui.toast(`Seasonal theme: ${now}`);
   }
@@ -73,7 +79,7 @@
   function register() {
     const mark = (m) => (m === mode ? " (current)" : "");
     const reg = (id, title, m) =>
-      solstice.commands.register({ id: `seasonal-themes.${id}`, title: `Seasonal themes: ${title}${mark(m)}`, keywords: "accent color season holiday", run: () => set(m) });
+      solstice.commands.register({ id: `seasonal-themes.${id}`, title: `Seasonal themes: ${title}${mark(m)}`, keywords: "accent color season holiday", run: () => choose(m) });
     reg("auto", "pick by date", "auto");
     reg("off", "turn off", "off");
     for (const [key, p] of Object.entries(PALETTES)) reg(key, `use ${p.name}`, key);
@@ -81,5 +87,23 @@
 
   apply();
   register();
+  const settings = solstice.settings?.register?.({
+    file: "seasonal-themes.js",
+    fields: [
+      {
+        type: "select",
+        label: "Accent color",
+        help: "Dynamic accent changes the same colors, so use only one of them.",
+        options: [
+          { value: "off", label: "Off" },
+          { value: "auto", label: "By date" },
+          ...Object.entries(PALETTES).map(([value, { name }]) => ({ value, label: name[0].toUpperCase() + name.slice(1) })),
+        ],
+        get: () => mode,
+        set,
+      },
+    ],
+    hideCommands: ["auto", "off", ...Object.keys(PALETTES)].map((id) => `seasonal-themes.${id}`),
+  });
   setInterval(() => mode === "auto" && apply(), 60 * 60 * 1000); // picks up the date change if Spotify stays open
 })();
