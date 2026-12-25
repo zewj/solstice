@@ -15,12 +15,12 @@ const find = (n, pred, out = []) => {
   return out;
 };
 
-async function load(file, extra, plays = [], now = null) {
+async function load(file, extra, plays = [], now = null, rules = []) {
   const dialogs = [], toasts = [], commands = {};
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [now ?? Date.now()])); } }
   const solstice = {
     ready: Promise.resolve(),
-    storage: () => ({ get: (k, d) => (k === "plays" ? plays : d), set() {} }),
+    storage: () => ({ get: (k, d) => (k === "plays" ? plays : k === "rules" ? rules : d), set() {} }),
     commands: { register: (c) => (commands[c.id] = c) },
     ui: {
       toast: (t) => toasts.push(t),
@@ -100,6 +100,27 @@ const page = (rows) => ({ offset }) => ({ items: rows.slice(offset, offset + 100
   await tick();
   assert.deepEqual(arch.map((x) => x.uri), ["spotify:track:old1", "spotify:track:old2"], "already archived song not added twice");
   assert.deepEqual(removed, ["spotify:track:old1", "spotify:track:old2"]);
+}
+
+// auto-archive: a smart playlist named "Archive" is left alone; the songs go to a new playlist
+{
+  const S = "spotify:playlist:smart", N = "spotify:playlist:new";
+  const lists = { [S]: [], [N]: [] };
+  const t = await load("./auto-archive.js", {
+    service: () => ({
+      getContents: async () => ({ items: [{ uri: S, name: "Archive", isOwnedBySelf: true }] }),
+      createPlaylist: async () => N,
+    }),
+    playlists: { getContents: async (u, o) => page(lists[u])(o), add: async (u, uris) => lists[u].push(...uris.map((uri) => ({ uri }))) },
+    library: { getTracks: async (o) => page([{ uri: "spotify:track:o", name: "o", artists: [], addedAt: "2020-01-01" }])(o), remove: async () => {} },
+  }, [{ uri: "spotify:track:z", ts: 1 }], null, [{ id: "1", name: "Archive", target: S }]);
+  t.run("auto-archive.find");
+  await tick();
+  t.dialogs[0].click("Find");
+  await tick();
+  t.dialogs[1].click("Move ticked to Archive");
+  await tick();
+  assert.deepEqual([lists[S].length, lists[N].length], [0, 1]);
 }
 
 // folders-plus: closing the dialog while the library loads must not go on to the move question

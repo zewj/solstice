@@ -19,7 +19,7 @@
     if (!style) {
       style = document.createElement("style");
       style.id = STYLE_ID;
-      document.body.appendChild(style); // last in body, after themes, so it wins ties
+      document.documentElement.appendChild(style); // after body, where themes and other plugins add styles at any time, so it wins ties
     }
     style.textContent = store.get("css", "");
   }

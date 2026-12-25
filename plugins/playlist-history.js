@@ -260,7 +260,12 @@
     if (onlyIfWatched && !snaps[uri]) return false; // unwatched while its tracks were being read
     const entry = (snaps[uri] ??= { name, list: [] });
     entry.name = name;
-    if (entry.list.at(-1)?.uris.join() === uris.join()) return false;
+    const last = entry.list.at(-1);
+    if (last) {
+      // Order alone is no change: saving it would push the last real change out of "show changes".
+      const { added, removed } = diff(last.uris, uris);
+      if (!added.length && !removed.length) return false;
+    }
     entry.list = [...entry.list, { ts: Date.now(), uris }].slice(-KEEP);
     // Over the size guard: drop oldest snapshots, this playlist first, then every playlist's, down to the two
     // "show changes" compares (the only ones read); still too big: skip.

@@ -234,15 +234,21 @@
 
   // played: { [albumUri]: lastPlayedTs }; daily: { day, uri, name }
   let lastAlbum;
-  solstice.player.onChange((state) => {
-    const album = state?.item?.album?.uri;
-    if (typeof album !== "string" || state.isPaused || album === lastAlbum) return;
+  let timer;
+  function markPlayed(album) {
     lastAlbum = album;
     const played = store.get("played", {});
     played[album] = Date.now();
     // Keep the 500 most recent so this doesn't grow forever; older albums count as unplayed again.
     const recent = Object.entries(played).sort((a, b) => a[1] - b[1]).slice(-500);
     save("played", Object.fromEntries(recent));
+  }
+  // Counts after 30 s of one track, like history.js, so a skipped track doesn't use up its album.
+  solstice.player.onChange((state) => {
+    clearTimeout(timer);
+    const album = state?.item?.album?.uri;
+    if (typeof album !== "string" || state.isPaused || album === lastAlbum) return;
+    timer = setTimeout(() => markPlayed(album), 30000);
   });
 
   async function listAlbums() {
@@ -271,6 +277,7 @@
   async function play(album) {
     if (!album) return;
     await solstice.player.play(album.uri);
+    markPlayed(album.uri); // at once, so another press picks a different album
     solstice.ui.toast(`${NAME}: ${album.name ?? album.uri}`);
   }
 

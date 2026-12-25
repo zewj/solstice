@@ -247,7 +247,10 @@
 
   async function archive(tracks) {
     const lists = await listPlaylists();
-    const uri = lists.find((p) => p.owned && p.name === "Archive")?.uri ?? (await createPlaylist("Archive"));
+    // Not a smart playlist that happens to be named Archive: its next rebuild would drop songs that are no longer liked.
+    const rules = solstice.storage("smart-playlists").get("rules", []);
+    const smart = new Set((Array.isArray(rules) ? rules : []).map((r) => r?.target));
+    const uri = lists.find((p) => p.owned && p.name === "Archive" && !smart.has(p.uri))?.uri ?? (await createPlaylist("Archive"));
     const uris = tracks.map((t) => t.uri);
     // Skip songs already there: a run that failed halfway, or a song liked again, must not be added twice.
     const had = new Set((await readTracks(uri)).map((t) => t.uri));

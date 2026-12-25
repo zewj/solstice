@@ -39,7 +39,7 @@
       style.dataset.base = base;
       style.textContent = `
 ${SEL.main} { position: relative; isolation: isolate; overflow: hidden; }
-${SEL.main}, ${SEL.main} .encore-base-set { --background-base: ${base}; }
+${SEL.main}, ${SEL.main}${SEL.main} .encore-base-set { --background-base: ${base}; }
 ${SEL.main}::before {
   content: ""; position: absolute; inset: -15%; z-index: -1; pointer-events: none;
   background: center / cover url(${JSON.stringify(url)}); filter: blur(60px) saturate(1.2);

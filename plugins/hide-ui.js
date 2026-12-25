@@ -32,7 +32,7 @@
       const chips = new Set([...groups].flatMap((g) => GROUPS[g]?.chips || []));
       for (const el of document.querySelectorAll(`[${MARK}]`)) el.removeAttribute(MARK);
       if (shelves.size) for (const s of document.querySelectorAll(SEL.shelf)) if (shelves.has(shelfTitle(s))) s.setAttribute(MARK, "");
-      if (chips.size) for (const c of document.querySelectorAll(SEL.chip)) if (chips.has(c.textContent.trim())) c.setAttribute(MARK, "");
+      if (chips.size) for (const c of document.querySelectorAll(SEL.chip)) if (chips.has(c.textContent.trim()) && !c.closest("dialog.sol")) c.setAttribute(MARK, "");
     } catch (e) {
       console.error("[hide-ui]", e);
     }

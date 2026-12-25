@@ -106,6 +106,15 @@ tracks = [track(2), track(1)];
 await run("playlist-history.snapshot");
 assert.deepEqual(await changes(), ["− T1 · A"]);
 
+// A pure reorder keeps the last real change on show, and the next diff is still right.
+tracks = [track(1), track(2)];
+await run("playlist-history.snapshot");
+assert.deepEqual(toasts, ["Playlist history: no changes since the last snapshot"]);
+assert.deepEqual(await changes(), ["− T1 · A"]);
+tracks = [track(4), track(1), track(2)];
+await run("playlist-history.snapshot");
+assert.deepEqual(await changes(), ["+ T4 · A"]);
+
 // A track that loses its name keeps the one already known.
 tracks = [track(2, ""), track(3)];
 await run("playlist-history.snapshot");

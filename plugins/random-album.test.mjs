@@ -21,6 +21,8 @@ async function load(albums, mem = new Map()) {
     console: { ...console, warn() {} },
     Date: FakeDate,
     Math: math,
+    setTimeout: (f) => (t.timer = f),
+    clearTimeout: () => (t.timer = null),
     solstice: {
       ready: Promise.resolve(),
       storage: (ns) => ({
@@ -35,7 +37,8 @@ async function load(albums, mem = new Map()) {
   });
   await new Promise((r) => setTimeout(r));
   t.run = (id) => commands[`random-album.${id}`].run();
-  t.hear = (uri) => t.change({ item: { album: { uri } }, isPaused: false });
+  t.start = (uri) => t.change({ item: { album: { uri } }, isPaused: false });
+  t.hear = (uri) => (t.start(uri), t.timer?.());
   return t;
 }
 const album = (x) => ({ uri: `spotify:album:${x}`, name: String(x) });
@@ -62,6 +65,18 @@ const album = (x) => ({ uri: `spotify:album:${x}`, name: String(x) });
   t2.now = new Date(2026, 0, 6, 0, 1).getTime();
   await t2.run("daily");
   assert.deepEqual([...t.played, ...t2.played], ["spotify:album:a", "spotify:album:a", "spotify:album:b"]);
+}
+
+// A picked album isn't picked again right away; a track skipped before 30 s doesn't use up its album.
+{
+  const t = await load([album("a"), album("b"), album("c")]);
+  await t.run("unplayed");
+  t.start("spotify:album:b");
+  t.start("spotify:album:x");
+  t.timer();
+  await t.run("unplayed");
+  await t.run("unplayed");
+  assert.deepEqual(t.played, ["spotify:album:a", "spotify:album:b", "spotify:album:c"]);
 }
 
 // Two presses while the library is still loading play the same album.

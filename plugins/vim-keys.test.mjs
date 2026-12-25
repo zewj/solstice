@@ -74,6 +74,10 @@ assert.equal(press("t", { code: "KeyK" }), false, "Dvorak: the letter wins over 
 
 for (const mod of ["ctrlKey", "altKey", "metaKey"]) assert.equal(press("k", { [mod]: true }), false, mod);
 assert.equal(press("k", { target: node({ tagName: "INPUT" }) }), false, "text field");
+press("G");
+assert.equal(press("k", { target: node({ tagName: "INPUT", type: "checkbox" }) }), true, "a ticked Bulk actions box");
+assert.equal(at(), 2);
+press("j");
 assert.equal(press("k", { target: node({ isContentEditable: true }) }), false, "contenteditable");
 assert.equal(press("k", { target: node({ closest: () => ({}) }) }), false, "inside a menu");
 overlay = {};

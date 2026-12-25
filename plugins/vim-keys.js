@@ -58,7 +58,8 @@
     setTimeout(() => document.querySelector(SEARCH)?.focus(), 400);
   }
 
-  const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  // A checkbox takes no letters, and a ticked Bulk actions box keeps the focus.
+  const typing = (t) => t && t.type !== "checkbox" && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
   // Spotify's own dialogs and menus aren't <dialog> elements.
   const busy = (t) =>
