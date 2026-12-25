@@ -1,4 +1,4 @@
-// EQ presets on Spotify's own 6-band equalizer, remembered per audio output device.
+// EQ presets: presets for Spotify's own 6-band equalizer, remembered per audio output device.
 // Palette: "EQ: flat" / "EQ: bass boost" / "EQ: treble boost" / "EQ: vocal" / "EQ: turn off".
 // API (checked live in 1.3.13): getEqualizerAPI().getFilters() -> [{key, frequency, gain}],
 // setFilterGain(key, dB), setEnabledState(bool); getAudioOutputDevicesAPI().getDefaultDevice() -> {id, name}.

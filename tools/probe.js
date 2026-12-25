@@ -1,5 +1,5 @@
 // Dev tool, read-only: copy into %APPDATA%\solstice\extensions to get a report on Spotify's internals after an update.
-// It never runs module factories; it only reads factory source text and walks the React tree.
+// It reads factory source text and walks the React tree. The only factories it runs are the small service-token modules.
 (() => {
   const MAX_FIBERS = 200000;
 
@@ -71,13 +71,12 @@
             shape[k] = typeof v === "function" ? "fn" : v && typeof v === "object" ? methodNames(v).slice(0, 25).join(",") || "object" : typeof v;
           }
           candidates.push({ platform: shape });
-        } else if (interesting.length || apiKeys.length) {
+        } else if (candidates.length < 25 && (interesting.length || apiKeys.length)) {
           candidates.push({ fiberType: typeof f.type === "string" ? f.type : f.type?.displayName || f.type?.name || "?", methods: interesting.slice(0, 40), apiKeys: apiKeys.slice(0, 40) });
         }
       }
       if (f.sibling) stack.push(f.sibling);
       if (f.child) stack.push(f.child);
-      if (candidates.length >= 25) break;
     }
     return { react: "ok", fibersVisited: visited, candidates };
   }
@@ -138,9 +137,11 @@
       for (const name of ["LibraryAPI", "PlaylistAPI"]) {
         const ids = window.solstice.findSource(new RegExp(`\\(\\s*"${name}"\\s*\\)`));
         out[name + "Modules"] = ids.map((id) => {
+          const size = Function.prototype.toString.call(req.m[id]).length;
+          if (size > 20000) return `${id} size=${size} (app code, not run)`; // same limit as the loader's TOKEN_MODULE_MAX
           const ex = req(id) || {};
           const kinds = Object.entries(ex).map(([k, v]) => `${k}:${typeof v}${typeof v === "symbol" ? "=" + v.description : v && typeof v === "object" ? "{" + Object.keys(v).slice(0, 4) + "}" : ""}`);
-          return `${id} size=${Function.prototype.toString.call(req.m[id]).length} exports=${kinds.join(" ")}`;
+          return `${id} size=${size} exports=${kinds.join(" ")}`;
         });
       }
       const ev = window.solstice.player.api.getEvents();

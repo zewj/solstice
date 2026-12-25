@@ -82,13 +82,15 @@
 
   /** The user's playlists as [{uri, name, owned}]. RootlistAPI first, then the library filtered to playlists. */
   async function listPlaylists() {
+    // Folders hold their playlists under `items`; asking for { flatten: true } drops those playlists.
+    const flat = (list) => list.flatMap((i) => (i?.type === "folder" ? flat(i.items || []) : [i]));
     let raw;
     try {
-      raw = await solstice.service("RootlistAPI").getContents({ flatten: true });
+      raw = await solstice.service("RootlistAPI").getContents();
     } catch (e) {
       raw = e;
     }
-    let items = Array.isArray(raw?.items) ? raw.items : null;
+    let items = Array.isArray(raw?.items) ? flat(raw.items) : null;
     if (!items) {
       try {
         const lib = solstice.library;

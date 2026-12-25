@@ -102,8 +102,9 @@
 
   // If adding the tracks fails, remove the empty playlist again so it doesn't litter the sidebar.
   async function saveAsPlaylist(title, uris) {
-    const pl = await solstice.service("RootlistAPI").createPlaylist(title, { before: "start" }, true);
-    if (typeof pl !== "string") throw oops("create the playlist", pl);
+    const made = await solstice.service("RootlistAPI").createPlaylist(title, { before: "start" }, true);
+    const pl = typeof made === "string" ? made : made?.uri;
+    if (typeof pl !== "string") throw oops("create the playlist", made);
     try {
       await solstice.playlists.add(pl, uris, { after: "end" });
     } catch (e) {

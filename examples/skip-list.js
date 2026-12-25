@@ -40,6 +40,7 @@
   function toggleCurrent() {
     const item = solstice.player.state()?.item;
     if (!item) return toast("Skip list: nothing is playing");
+    if (item.type === "ad") return toast("Skip list: only tracks and episodes can be blocked");
     const list = load();
     if (list.delete(item.uri)) {
       save(list);

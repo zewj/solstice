@@ -123,7 +123,9 @@
     const q = new URLSearchParams({ track_name: item.name, artist_name: item.artists?.[0]?.name || "" });
     const r = await fetch(`https://lrclib.net/api/search?${q}`);
     if (!r.ok) throw new Error(`LRCLIB answered ${r.status}`);
-    const hit = (await r.json())?.find?.((x) => x.plainLyrics);
+    // The search matches single words, so only a hit of about the same length is this song.
+    const dur = (item.duration?.milliseconds || 0) / 1000;
+    const hit = (await r.json())?.find?.((x) => x.plainLyrics && (!dur || Math.abs((x.duration || 0) - dur) <= 5));
     return { plain: hit?.plainLyrics ?? null };
   }
 

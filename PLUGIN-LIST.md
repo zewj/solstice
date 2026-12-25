@@ -17,7 +17,7 @@
 12. ❌ Play Next by Mood: needs energy/valence, which Spotify no longer provides
 13. ✅ Resume Position: `resume-position.js`
 14. ✅ Volume Normalizer per Track: `volume-per-track.js`
-15. ✅ Instant Replay Hotkey: `instant-replay.js` (palette; system-wide keys come with the bridge, item 81)
+15. ✅ Instant Replay Hotkey: `instant-replay.js` (from the palette; the global hotkeys of item 81 cover only play, pause, next and previous)
 
 ## Library & playlists
 16. 🟡 Playlist Sorter: `playlist-sorter.js` (release date, date added, title, artist, duration; BPM, key and energy aren't provided)
@@ -93,7 +93,7 @@
 76. ✅ Song Link Converter: `song-link.js`
 77. ✅ OBS/Stream Overlay: local bridge in `solstice-watch.exe` (`nowplaying.txt` and `nowplaying.json` in `%LOCALAPPDATA%\solstice`)
 78. ✅ Webhooks: `webhooks.js`
-79. 🟡 Home Assistant Integration: `home-assistant.js` (https address only)
+79. 🟡 Home Assistant Integration: `home-assistant.js` (https address; plain http only for localhost)
 80. ❌ Twitch Song Requests: needs a Twitch app and key
 
 ## Productivity & control

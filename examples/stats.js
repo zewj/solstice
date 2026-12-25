@@ -32,7 +32,7 @@
     const artists = (item.artists || []).map((a) => a.name);
     const t = (stats.tracks[item.uri] ||= { name: item.name, artists: artists.join(", "), count: 0 });
     t.count++;
-    for (const a of artists) stats.artists[a] = (stats.artists[a] || 0) + 1;
+    for (const a of artists) stats.artists[a] = (Object.hasOwn(stats.artists, a) ? stats.artists[a] : 0) + 1; // an artist can be called "constructor"
     stats.total++;
     try {
       localStorage.setItem(KEY, JSON.stringify(stats));
@@ -97,7 +97,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.repeat && e.code === "KeyT") {
       e.preventDefault();
-      show();
+      if (!document.querySelector("dialog.sol[open]")) show(); // a second press must not stack dialogs
     }
   });
 })();

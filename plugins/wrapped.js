@@ -33,7 +33,7 @@
     const tracks = tally(plays, (p) => [[p.uri, [p.name, ...(p.artists?.length ? [p.artists.join(", ")] : [])].join(" · ")]]);
     const artists = tally(plays, (p) => (p.artists || []).map((a, i) => [p.artistUris?.[i] || a, a]));
     const days = tally(plays, (p) => [[dayKey(p.ts), dayKey(p.ts)]]);
-    // shortcut: "most looped" = most plays of one track in a single day; repeat-one replays aren't logged separately yet.
+    // shortcut: "most looped" = most plays of one track in a single day, not plays back to back.
     const loops = tally(plays, (p) => [[`${dayKey(p.ts)}|${p.uri}`, p]]).sort((a, b) => b.plays - a.plays)[0];
     return { totalMs, plays: plays.length, tracks, artists, topDay: days[0], loop: loops };
   }

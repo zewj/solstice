@@ -71,7 +71,12 @@
                 let uris = await search(term, 50 * Math.floor(Math.random() * 4));
                 if (uris.length < n) uris = [...new Set([...uris, ...(await search(term, 0))])];
                 if (!uris.length) return toast(`nothing found for ${a}–${b}${g ? ` ${g}` : ""}`);
-                uris = uris.sort(() => Math.random() - 0.5).slice(0, n);
+                // Fisher-Yates: sorting by a random comparator favours some positions.
+                for (let i = uris.length - 1; i > 0; i--) {
+                  const j = Math.floor(Math.random() * (i + 1));
+                  [uris[i], uris[j]] = [uris[j], uris[i]];
+                }
+                uris = uris.slice(0, n);
                 await solstice.player.queue(...uris);
                 toast(`queued ${uris.length} tracks from ${a}–${b}`);
               } catch (e) {
