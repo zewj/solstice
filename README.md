@@ -7,8 +7,6 @@ Solstice adds plugins, themes and your own CSS to the Spotify app on Windows. If
 - Keep your music playing when Discord pauses it during a call
 - Free, and you don't need an API key
 
-It does **not** block ads or unlock Premium.
-
 > **Good to know:** this is an unofficial fan project, not made by Spotify. Changing the app is against Spotify's terms, so use it at your own risk. You can [remove it](#remove-solstice) at any time.
 
 ## What you need
