@@ -120,8 +120,10 @@
     if (unsaved.length) changed([], unsaved);
   }
 
+  let again = false; // asked to move while a move was running
   async function move() {
-    if (job || !(plays.length || pending.length)) return;
+    if (job) return void (again = true);
+    if (!(plays.length || pending.length)) return;
     try {
       await (job = moveNow());
       works = true;
@@ -130,6 +132,10 @@
       works = false;
     } finally {
       job = null;
+    }
+    if (again) {
+      again = false;
+      move();
     }
   }
 

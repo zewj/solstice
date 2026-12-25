@@ -197,6 +197,18 @@ async function checks() {
   t.tick();
   ok("recording goes on after a clear", await until(async () => (await read()).length === 1));
 
+  // Two plays end while storage is full, the second during the first one's move: neither waits for the next check.
+  fillUp();
+  t.listen(play(5001));
+  t.tick();
+  t.listen(play(5002));
+  t.tick();
+  ok("a play that ends during a move is moved right after it", await until(async () => (await read()).length === 3));
+  for (const k of Object.keys(localStorage)) if (k.startsWith("fill")) localStorage.removeItem(k);
+
+  t.listen(play(5003)); // waits in localStorage again, so moved() below sees the last move end
+  t.tick();
+
   // Unreadable database: before the move localStorage is the whole log, after it an error beats a partial history.
   const broken = { open() { throw new Error("no"); } };
   await moved();
