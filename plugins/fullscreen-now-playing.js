@@ -33,7 +33,7 @@
     d.innerHTML = `
 <style>
   #solstice-fullscreen-np::backdrop { background: #000; }
-  #solstice-fullscreen-np .np { height: 100%; box-sizing: border-box; padding: 6vh 6vw; display: flex; align-items: center; gap: 5vw; }
+  #solstice-fullscreen-np .np { height: 100%; box-sizing: border-box; padding: 6vh 6vw; display: flex; align-items: center; gap: 5vw; background: var(--background-base, #121212); }
   #solstice-fullscreen-np img { width: min(70vh, 45vw); aspect-ratio: 1; object-fit: cover; border-radius: 8px; flex: none; background: var(--background-highlight, #2a2a2a); }
   #solstice-fullscreen-np .meta { min-width: 0; flex: 1; }
   #solstice-fullscreen-np h2 { margin: 0 0 1vh; font-size: clamp(28px, 5vw, 72px); line-height: 1.1; overflow-wrap: anywhere; }
@@ -56,7 +56,8 @@
     const $ = (s) => d.querySelector(s);
     const close = solstice.ui.button("Close", false, () => d.close());
     close.className = "close";
-    d.appendChild(close);
+    const np = $(".np"); // Chromium refuses to make a <dialog> itself fullscreen, so this child goes instead
+    np.appendChild(close);
 
     let lastUri = null;
     const render = () => {
@@ -88,19 +89,19 @@
     const timer = setInterval(render, 500);
     d.addEventListener("close", () => {
       clearInterval(timer);
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      if (document.fullscreenElement === np) document.exitFullscreen().catch(() => {});
       d.remove();
       opener?.focus?.();
     });
     // Leaving fullscreen with Esc eats the keypress, so close the overlay too.
     d.addEventListener("fullscreenchange", () => {
-      if (!document.fullscreenElement && d.open) d.close();
+      if (document.fullscreenElement !== np && d.open) d.close();
     });
     document.body.appendChild(d);
     d.showModal();
     render();
     close.focus();
-    d.requestFullscreen?.().catch(() => {}); // still a full-window overlay if fullscreen is refused
+    np.requestFullscreen?.().catch(() => {}); // still a full-window overlay if fullscreen is refused
   }
 
   solstice.commands.register({

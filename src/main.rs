@@ -27,17 +27,15 @@ fn main() {
         }
         return;
     }
-    let spa_arg = args.iter().position(|a| a == "--spa").map(|i| match args.get(i + 1) {
-        Some(p) => PathBuf::from(p),
-        None => fail(USAGE),
-    });
+    let Some((command, spa_arg)) = parse_args(&args) else { fail(USAGE) };
     let spa = spa_arg.clone().map_or_else(default_spa, Ok);
-    let result = spa.and_then(|spa| match args.first().map(String::as_str) {
-        Some("install") => install(&spa, spa_arg.is_some()),
-        Some("uninstall") => uninstall(&spa),
-        Some("apply") => ext_dir().and_then(|ext| apply(&spa, &ext).map(drop)),
-        Some("restore") => restore(&spa),
-        Some("status") => status(&spa),
+    let result = spa.and_then(|spa| match command {
+        "install" | "apply" | "restore" | "status" if !spotify_present(&spa) => Err(no_spotify(&spa).into()),
+        "install" => install(&spa, spa_arg.is_some()),
+        "uninstall" => uninstall(&spa, spa_arg.is_some()),
+        "apply" => ext_dir().and_then(|ext| apply(&spa, &ext).map(drop)),
+        "restore" => restore(&spa),
+        "status" => status(&spa),
         _ => fail(USAGE),
     });
     if let Err(e) = result {
@@ -48,6 +46,27 @@ fn main() {
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
     exit(1)
+}
+
+/// The command and its `--spa` path. Anything else is refused: a mistyped `--spa` must not act on the default Spotify.
+fn parse_args(args: &[String]) -> Option<(&str, Option<PathBuf>)> {
+    match args {
+        [command] => Some((command, None)),
+        [command, flag, spa] if flag == "--spa" => Some((command, Some(spa.into()))),
+        _ => None,
+    }
+}
+
+/// A backup without the spa still counts: `restore` can bring the spa back from it.
+fn spotify_present(spa: &Path) -> bool {
+    spa.exists() || spa.with_extension("spa.solstice-bak").exists()
+}
+
+fn no_spotify(spa: &Path) -> String {
+    format!(
+        "{} not found. Solstice needs the desktop Spotify from spotify.com (the Microsoft Store version isn't supported)",
+        spa.display()
+    )
 }
 
 /// Full path, so a reg.exe/taskkill.exe dropped next to solstice.exe can't run instead.
@@ -72,7 +91,7 @@ fn stop_watcher() -> Res<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err("the Solstice watcher didn't stop; end solstice-watch.exe in Task Manager and retry".into())
+    Err("the Solstice watcher didn't stop; retry from an administrator terminal, or end solstice-watch.exe in Task Manager first".into())
 }
 
 /// The Run value: the watcher, plus `--spa` when install was given one (the watcher defaults to Spotify's usual spa).
@@ -89,36 +108,65 @@ fn run_value(watcher: &Path, spa: Option<&Path>) -> Res<String> {
     Ok(v)
 }
 
+/// Whether reg.exe succeeded.
+fn reg(args: &[&str]) -> Res<bool> {
+    Ok(Command::new(system32("reg.exe")).args(args).output()?.status.success())
+}
+
+/// By file, not by spelling: Windows paths ignore case, and copying a running exe onto itself fails.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Copy `src` next to `dst`, ready for `swap_in`.
+fn stage(src: &Path, dst: &Path) -> Res<(PathBuf, PathBuf)> {
+    let tmp = dst.with_extension("exe.new");
+    fs::copy(src, &tmp)?;
+    Ok((tmp, dst.into()))
+}
+
+/// Retried: Windows can keep a killed process's exe locked for a moment after its other files are released.
+fn swap_in(tmp: &Path, dst: &Path) -> Res<()> {
+    let mut tries = 0;
+    while let Err(e) = fs::rename(tmp, dst) {
+        tries += 1;
+        if tries == 50 {
+            return Err(format!("can't replace {}: {e}", dst.display()).into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
     let here = std::env::current_exe()?;
     let src_dir = here.parent().ok_or("can't find solstice.exe's folder")?;
     let bin = home()?.join("bin");
     fs::create_dir_all(&bin)?;
     let watcher = bin.join(WATCH_EXE);
-    // Absolute: the watcher starts at logon in another working directory. Checked before the watcher is stopped,
-    // so a bad --spa leaves the running one alone.
+    let ext = ext_dir()?;
+    // Absolute: the watcher starts at logon in another working directory.
     let watched = if explicit_spa { Some(std::path::absolute(spa)?) } else { None };
     let run = run_value(&watcher, watched.as_deref())?;
-    if here != bin.join("solstice.exe") && !src_dir.join(WATCH_EXE).exists() {
-        return Err(format!("{WATCH_EXE} must sit next to solstice.exe").into()); // before the running watcher is stopped
-    }
-    stop_watcher()?; // the running watcher locks its exe
-    if here != bin.join("solstice.exe") {
-        fs::copy(&here, bin.join("solstice.exe"))?;
-        fs::copy(src_dir.join(WATCH_EXE), bin.join(WATCH_EXE))
-            .map_err(|e| format!("{WATCH_EXE} must sit next to solstice.exe: {e}"))?;
-    }
-    let ok = Command::new(system32("reg.exe"))
-        .args(["add", RUN_KEY, "/v", "Solstice", "/t", "REG_SZ", "/f", "/d"])
-        .arg(run)
-        .output()?
-        .status
-        .success();
+    // Everything that can fail comes before the running watcher is stopped, so a failed install leaves it alone.
+    let staged = if same_file(&here, &bin.join("solstice.exe")) {
+        vec![]
+    } else {
+        vec![
+            stage(&here, &bin.join("solstice.exe"))?,
+            stage(&src_dir.join(WATCH_EXE), &watcher)
+                .map_err(|e| format!("{WATCH_EXE} must sit next to solstice.exe: {e}"))?,
+        ]
+    };
+    fs::create_dir_all(&ext)?;
+    let ok = reg(&["add", RUN_KEY, "/v", "Solstice", "/t", "REG_SZ", "/f", "/d", &run])?;
     if !ok {
         return Err("couldn't add Solstice to startup (reg add failed)".into());
     }
-    let ext = ext_dir()?;
-    fs::create_dir_all(&ext)?;
+    stop_watcher()?; // the running watcher locks its exe
+    for (tmp, dst) in &staged {
+        swap_in(tmp, dst)?;
+    }
     // Start the watcher first so a failed apply below doesn't leave Solstice without it until next logon.
     // No inherited console: the watcher outlives this window.
     let mut cmd = Command::new(&watcher);
@@ -132,10 +180,19 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
     Ok(())
 }
 
-fn uninstall(spa: &Path) -> Res<()> {
-    let _ = Command::new(system32("reg.exe")).args(["delete", RUN_KEY, "/v", "Solstice", "/f"]).output();
+fn uninstall(spa: &Path, explicit_spa: bool) -> Res<()> {
+    // `delete` also fails when there is no entry, so ask whether one is left: it would re-patch Spotify at next logon.
+    if !reg(&["delete", RUN_KEY, "/v", "Solstice", "/f"])? && reg(&["query", RUN_KEY, "/v", "Solstice"])? {
+        return Err("couldn't remove Solstice from startup (reg delete failed); nothing was changed".into());
+    }
     stop_watcher()?;
-    restore(spa)?;
+    if spotify_present(spa) {
+        restore(spa)?;
+    } else if explicit_spa {
+        return Err(format!("the watcher is removed, but {} was not found: check the --spa path", spa.display()).into());
+    } else {
+        println!("{} not found, nothing to restore", spa.display()); // Spotify was uninstalled first
+    }
     let _ = fs::remove_file(spa.with_extension("spa.solstice-bak"));
     println!("uninstalled; {} can be deleted", home()?.display());
     Ok(())
@@ -144,6 +201,70 @@ fn uninstall(spa: &Path) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("solstice-main-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_parse_args_refuses_unknown() {
+        let parse = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            parse_args(&v).map(|(c, p)| (c.to_string(), p))
+        };
+        assert_eq!(parse(&["install"]), Some(("install".into(), None)));
+        assert_eq!(parse(&["restore", "--spa", r"D:\x.spa"]), Some(("restore".into(), Some(r"D:\x.spa".into()))));
+        for bad in [&[][..], &["restore", "--spa"], &["restore", r"--spa=D:\x.spa"], &["restore", "--sap", "x"], &["apply", "--spa", "a", "b"]] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_spotify_present_accepts_lone_backup() {
+        let dir = temp_dir("present");
+        let spa = dir.join("xpui.spa");
+        assert!(!spotify_present(&spa));
+        assert!(!spotify_present(&dir.join("missing").join("xpui.spa")));
+        fs::write(dir.join("xpui.spa.solstice-bak"), "b").unwrap();
+        assert!(spotify_present(&spa));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_same_file_ignores_spelling() {
+        let dir = temp_dir("same");
+        let exe = dir.join("solstice.exe");
+        assert!(!same_file(&exe, &exe), "missing file");
+        fs::write(&exe, "x").unwrap();
+        fs::write(dir.join("other.exe"), "x").unwrap();
+        assert!(same_file(&dir.join("SOLSTICE.EXE"), &exe));
+        assert!(!same_file(&dir.join("other.exe"), &exe));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_swap_in_waits_for_locked_exe() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("swap");
+        let (src, dst) = (dir.join("src.exe"), dir.join("solstice-watch.exe"));
+        fs::write(&src, "new").unwrap();
+        fs::write(&dst, "old").unwrap();
+        let (tmp, dst) = stage(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"old", "staging leaves the installed exe alone");
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&dst).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        swap_in(&tmp, &dst).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        assert!(!tmp.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn test_run_value_quotes_spa() {
