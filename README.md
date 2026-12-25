@@ -52,6 +52,7 @@ A few to try first:
 
 | Plugin | What it does |
 |---|---|
+| Ad blocker | blocks audio, video and banner ads, and hides the empty boxes they leave |
 | Keep playing | starts the music again when Discord pauses it during a call or screen share |
 | Karaoke | big fullscreen lyrics that follow the song |
 | Wrapped | a recap of what you played, any time of the year |
