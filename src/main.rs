@@ -1,4 +1,4 @@
-use solstice::{apply, default_spa, ext_dir, home, restore, status, Res};
+use solstice::{apply, default_spa, ext_dir, home, restore, startup_warning, status, Res};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
@@ -9,7 +9,7 @@ const USAGE: &str = "usage: solstice <install|uninstall|apply|restore|status> [-
   uninstall  stop re-patching and restore Spotify (pass the same --spa you installed with)
   apply      patch Spotify once (restart Spotify to see it)
   restore    put Spotify's original files back (once installed, the watcher re-patches: use uninstall)
-  status     show whether Spotify is patched
+  status     show whether Spotify is patched and the watcher is running
   play, pause, toggle, next, prev   control the running Spotify (needs install)
   now        print the current track as \"Artist - Title\"
 
@@ -174,6 +174,9 @@ fn install(spa: &Path, explicit_spa: bool) -> Res<()> {
         cmd.arg("--spa").arg(p);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    if let Some(warning) = startup_warning() {
+        println!("{warning}");
+    }
     apply(spa, &ext)?;
     println!("installed to {}; Solstice will re-patch Spotify after updates", bin.display());
     println!("put themes (*.css) and extensions (*.js) in {}", ext.display());

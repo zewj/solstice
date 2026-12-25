@@ -9,6 +9,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub type Res<T> = Result<T, Box<dyn Error>>;
 
 pub mod bridge;
+mod win;
 
 const LOADER: &str = include_str!("../dist/solstice.js");
 const MARKER: &str = "solstice.js";
@@ -89,8 +90,12 @@ fn replace_if_unchanged(tmp: &Path, spa: &Path, before: Stamp) -> Res<()> {
 /// `bridge_line` is `bridge::page_line` (or empty), written into solstice.js.
 fn apply_with(spa: &Path, ext: &Path, bridge_line: &str) -> Res<Vec<String>> {
     let _lock = patch_lock(spa)?;
+    apply_locked(spa, ext, bridge_line, stamp(spa))
+}
+
+/// Call with `patch_lock` held. `before` is the stamp the spa must still have when the patched one replaces it.
+fn apply_locked(spa: &Path, ext: &Path, bridge_line: &str, before: Stamp) -> Res<Vec<String>> {
     let bak = backup_of(spa);
-    let before = stamp(spa);
     if !is_patched(spa)? {
         // An unpatched spa is the newest pristine copy (fresh install or Spotify update), so it becomes the backup.
         // Synced before the patched spa replaces the original, so a power cut can't leave a garbage backup.
@@ -151,10 +156,46 @@ pub fn restore(spa: &Path) -> Res<()> {
 }
 
 pub fn status(spa: &Path) -> Res<()> {
+    println!("{}", watcher_line(watcher_running(&home()?), win::user_reg_value(RUN_KEY, "Solstice").is_some()));
+    if let Some(warning) = startup_warning() {
+        println!("{warning}");
+    }
     let state = if is_patched(spa)? { "patched" } else { "not patched" };
     let bak = if backup_of(spa).exists() { "backup present" } else { "no backup" };
     println!("{}: {state}, {bak}", spa.display());
     Ok(())
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_SWITCH_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+/// The watcher holds watch.lock exclusively while it runs.
+fn watcher_running(home: &Path) -> bool {
+    let lock = fs::OpenOptions::new().write(true).open(home.join("watch.lock"));
+    lock.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+fn watcher_line(running: bool, installed: bool) -> &'static str {
+    match (running, installed) {
+        (true, true) => "watcher: running",
+        (true, false) => "watcher: running, but not set to start at logon; run `solstice install`",
+        (false, true) => "watcher: NOT running, so Spotify updates remove Solstice; run `solstice install` to start it",
+        (false, false) => "watcher: not installed; run `solstice install` to re-patch after Spotify updates",
+    }
+}
+
+/// What to tell the user when Windows' own startup switch keeps the watcher from starting at logon.
+/// Only reported: the switch is the user's setting.
+pub fn startup_warning() -> Option<&'static str> {
+    startup_off(win::user_reg_value(STARTUP_SWITCH_KEY, "Solstice").as_deref()).then_some(
+        "warning: Windows won't start the Solstice watcher at logon, so Spotify updates will remove Solstice.\n         \
+         Turn it on in Settings > Apps > Startup > Solstice.",
+    )
+}
+
+/// A StartupApproved value: an odd first byte means switched off. No value means never touched, so on.
+fn startup_off(value: Option<&[u8]>) -> bool {
+    value.and_then(|v| v.first()).is_some_and(|b| b & 1 == 1)
 }
 
 /// Re-apply whenever Spotify replaces xpui.spa (its updates do) or the user's extensions change.
@@ -164,13 +205,16 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
     let home = home()?;
     fs::create_dir_all(&home)?;
     // share_mode(0) keeps the lock file exclusively open, so a second watcher can't open it and exits.
-    let _lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .share_mode(0)
-        .open(home.join("watch.lock"))
+    // Tried twice because `solstice status` opens it for an instant.
+    let lock = || fs::OpenOptions::new().write(true).create(true).share_mode(0).open(home.join("watch.lock"));
+    let _lock = lock()
+        .or_else(|_| {
+            std::thread::sleep(Duration::from_millis(200));
+            lock()
+        })
         .map_err(|_| "another watcher is already running")?;
     let _ = fs::write(home.join("watch.pid"), std::process::id().to_string());
+    log(&home, &format!("watcher started, version {}, watching {}", env!("CARGO_PKG_VERSION"), spa.display()));
     let hotkeys = ext.parent().unwrap_or(ext).join("hotkeys.txt");
     let bridge_line = match bridge::start(hotkeys) {
         Ok(cfg) => bridge::page_line(&cfg),
@@ -183,8 +227,11 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
     // After a failure, wait for the spa or the extensions to change (or RETRY_FAILED) instead of rewriting 12 MB every 10 s.
     let mut failed_on = None;
     let mut last_ok = None;
+    let mut changes = win::DirWatch::new(spa);
+    let mut wait = Duration::ZERO; // an update may have landed while no watcher ran
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(10));
+        changes.wait(wait);
+        wait = POLL;
         let inputs = inputs(spa, ext, &bridge_line);
         if retry_blocked(failed_on, inputs) {
             continue;
@@ -192,14 +239,19 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
         let result = watch_tick(spa, ext, &bridge_line, &mut last_ok);
         failed_on = result.is_err().then(|| (inputs, Instant::now()));
         match result {
-            Ok(Some(skipped)) => {
+            Ok(Tick::Applied { updated, skipped }) => {
                 last_error.clear();
-                log(&home, "re-applied Solstice (Spotify updated or extensions changed)");
+                log(&home, if updated { "re-applied Solstice (Spotify updated)" } else { "re-applied Solstice (extensions or bridge changed)" });
                 for name in skipped {
                     log(&home, &format!("skipped {name}: rename it using only letters, digits, '.', '_' and '-'"));
                 }
+                if updated {
+                    let (home, before) = (home.clone(), win::pids_of(SPOTIFY_EXE));
+                    std::thread::spawn(move || suggest_restart(&home, &before));
+                }
             }
-            Ok(None) => last_error.clear(),
+            Ok(Tick::Busy) => wait = BUSY_POLL,
+            Ok(Tick::UpToDate) => last_error.clear(),
             Err(e) if e.to_string() != last_error => {
                 last_error = e.to_string();
                 log(&home, &last_error);
@@ -207,6 +259,33 @@ pub fn watch(spa: &Path, ext: &Path) -> Res<()> {
             Err(_) => {} // same error as last time, don't flood the log
         }
     }
+}
+
+const SPOTIFY_EXE: &str = "Spotify.exe";
+/// Extensions are only noticed by this poll; changes in Spotify's folder wake the watcher sooner.
+const POLL: Duration = Duration::from_secs(10);
+const BUSY_POLL: Duration = Duration::from_millis(250);
+/// The spa must stay the same this long before it is patched.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// Spotify reads the spa once at launch, so one that was running (`before`) when the patch landed still shows the plain
+/// version. The wait skips the case where Spotify closes and reopens by itself to finish its update.
+fn suggest_restart(home: &Path, before: &[u32]) {
+    if before.is_empty() {
+        return;
+    }
+    std::thread::sleep(Duration::from_secs(60));
+    if !still_running(before, &win::pids_of(SPOTIFY_EXE)) {
+        return;
+    }
+    log(home, "Spotify was already running when Solstice was re-applied; it needs a restart to load it");
+    if !win::notify("Restart Spotify to load Solstice", "Spotify updated and Solstice was put back. It loads the next time Spotify starts.") {
+        log(home, "couldn't show the restart notification");
+    }
+}
+
+fn still_running(before: &[u32], now: &[u32]) -> bool {
+    before.iter().any(|p| now.contains(p))
 }
 
 /// A failed patch is retried this long after the last try even when nothing changed.
@@ -234,27 +313,56 @@ fn inputs(spa: &Path, ext: &Path, bridge_line: &str) -> u64 {
     h.finish()
 }
 
-/// `Some(skipped files)` when it re-applied, `None` when nothing needed doing.
-/// `last_ok` remembers the inputs of the last tick that found the spa up to date, so idle ticks skip the zip reads.
-fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, last_ok: &mut Option<u64>) -> Res<Option<Vec<String>>> {
-    if !spa.exists() {
-        return Ok(None);
+#[derive(Debug, PartialEq)]
+enum Tick {
+    UpToDate,
+    /// Somebody is still writing the spa; look again soon.
+    Busy,
+    /// `updated`: the spa was unpatched, so Spotify replaced it. `skipped`: user files with unsafe names.
+    Applied { updated: bool, skipped: Vec<String> },
+}
+
+/// Whether the spa has no writer, is a complete zip and stops changing. A zip that stays unreadable counts as settled
+/// after a few seconds, so the caller reports it.
+fn settled(spa: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let before = stamp(spa);
+    // Sharing read and delete but not write fails while anybody has the file open for writing. Closed again at once,
+    // so an updater isn't locked out.
+    let writing = || {
+        let probe = File::options().read(true).share_mode(1 | 4).open(spa);
+        probe.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    };
+    if writing() || (is_patched(spa).is_err() && just_written(spa)) {
+        return false;
     }
-    if just_written(spa) {
-        return Ok(None);
+    std::thread::sleep(SETTLE);
+    stamp(spa) == before && !writing()
+}
+
+/// `last_ok` remembers the inputs of the last tick that found the spa up to date, so idle ticks skip the zip reads.
+fn watch_tick(spa: &Path, ext: &Path, bridge_line: &str, last_ok: &mut Option<u64>) -> Res<Tick> {
+    let before = stamp(spa);
+    if before.is_none() || *last_ok == Some(inputs(spa, ext, bridge_line)) {
+        return Ok(Tick::UpToDate);
+    }
+    if !settled(spa) {
+        return Ok(Tick::Busy);
+    }
+    let _lock = patch_lock(spa)?;
+    if stamp(spa) != before {
+        return Ok(Tick::Busy); // the CLI or an updater got there first
     }
     // Taken before reading, so a change made during this tick is seen by the next one.
     let now = inputs(spa, ext, bridge_line);
-    if *last_ok == Some(now) {
-        return Ok(None);
-    }
     // Compare contents, not times: copying a file over another keeps the old modification time.
     // The bridge line too: a new port or token only reaches the page through a re-patch.
-    if is_patched(spa)? && bundled_files(spa)? == user_files(ext)?.0 && manifest(spa)?.contains(bridge_line) {
+    let patched = is_patched(spa)?;
+    if patched && bundled_files(spa)? == user_files(ext)?.0 && manifest(spa)?.contains(bridge_line) {
         *last_ok = Some(now);
-        return Ok(None);
+        return Ok(Tick::UpToDate);
     }
-    apply_with(spa, ext, bridge_line).map(Some)
+    apply_locked(spa, ext, bridge_line, before).map(|skipped| Tick::Applied { updated: !patched, skipped })
 }
 
 fn manifest(spa: &Path) -> Res<String> {
@@ -307,10 +415,13 @@ fn user_files(ext: &Path) -> Res<(Vec<(String, Vec<u8>)>, Vec<String>)> {
 }
 
 fn log(home: &Path, msg: &str) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(home.join("watch.log")) {
-        let _ = writeln!(f, "[unix {secs}] {msg}");
+        let _ = writeln!(f, "[{}] {msg}", log_time(win::local_time()));
     }
+}
+
+fn log_time([y, mo, d, h, mi, s]: [u16; 6]) -> String {
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
 fn copy_synced(src: &Path, dst: &Path) -> Res<()> {
@@ -455,7 +566,7 @@ mod tests {
     fn test_watch_tick_future_mtime_counts_as_settled() {
         let (dir, spa) = fake_spa("future");
         set_age(&spa, -3600);
-        assert!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).unwrap().is_some());
+        assert!(applied(watch_tick(&spa, &dir.join("ext"), BR, &mut None)));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -465,15 +576,15 @@ mod tests {
         let ext = dir.join("ext");
         let mut last_ok = None;
         set_age(&spa, 60);
-        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_some());
+        assert!(applied(watch_tick(&spa, &ext, BR, &mut last_ok)));
         set_age(&spa, 60);
-        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_none(), "up to date");
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap(), Tick::UpToDate);
         // Same length and mtime: the memo must answer without opening the zip.
         let len = fs::metadata(&spa).unwrap().len() as usize;
         let mtime = fs::metadata(&spa).unwrap().modified().unwrap();
         fs::write(&spa, vec![0u8; len]).unwrap();
         File::options().write(true).open(&spa).unwrap().set_modified(mtime).unwrap();
-        assert!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap().is_none());
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut last_ok).unwrap(), Tick::UpToDate);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -545,6 +656,111 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn applied(t: Res<Tick>) -> bool {
+        matches!(t.unwrap(), Tick::Applied { .. })
+    }
+
+    /// Ticks like `watch` does until the spa is patched.
+    fn tick_until_applied(spa: &Path, ext: &Path) {
+        let mut changes = win::DirWatch::new(spa);
+        let (mut last_ok, mut wait) = (None, Duration::ZERO);
+        let start = Instant::now();
+        loop {
+            changes.wait(wait);
+            match watch_tick(spa, ext, BR, &mut last_ok).unwrap() {
+                Tick::Applied { .. } => return,
+                Tick::Busy => wait = BUSY_POLL,
+                Tick::UpToDate => wait = POLL,
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "never patched");
+        }
+    }
+
+    #[test]
+    fn slow_update_is_patched_soon_after_it_is_complete() {
+        let (dir, built) = fake_spa("latency");
+        let update = fs::read(&built).unwrap();
+        let apps = dir.join("Spotify").join("Apps");
+        fs::create_dir_all(&apps).unwrap();
+        let spa = apps.join("xpui.spa");
+        let ext = dir.join("ext");
+        fs::copy(&built, &spa).unwrap();
+        apply_with(&spa, &ext, BR).unwrap();
+        let (target, bytes) = (spa.clone(), update.clone());
+        let updater = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1)); // the watcher is idle in its 10 s wait
+            let (head, tail) = bytes.split_at(bytes.len() / 2);
+            let mut f = File::create(&target).unwrap();
+            f.write_all(head).unwrap();
+            std::thread::sleep(Duration::from_millis(700));
+            f.write_all(tail).unwrap(); // complete, but still open for writing
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(!is_patched(&target).unwrap(), "patched under the updater's hands");
+            drop(f);
+            Instant::now()
+        });
+        tick_until_applied(&spa, &ext);
+        let patched = Instant::now();
+        let late = patched.saturating_duration_since(updater.join().unwrap());
+        println!("patched {late:?} after the updater finished");
+        assert!(late < Duration::from_secs(4), "{late:?}");
+        assert!(is_patched(&spa).unwrap());
+        assert_eq!(fs::read(backup_of(&spa)).unwrap(), update, "the backup is the complete update");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn half_written_spa_is_busy_then_an_error() {
+        let (dir, spa) = fake_spa("half");
+        let half = fs::read(&spa).unwrap()[..60].to_vec();
+        fs::write(&spa, &half).unwrap();
+        assert_eq!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).unwrap(), Tick::Busy);
+        set_age(&spa, 60);
+        assert!(watch_tick(&spa, &dir.join("ext"), BR, &mut None).is_err());
+        assert_eq!(fs::read(&spa).unwrap(), half);
+        assert!(!backup_of(&spa).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn startup_switch_values() {
+        for (value, off) in [
+            (None, false),
+            (Some(&[][..]), false),
+            (Some(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..]), false),
+            (Some(&[6, 0, 0, 0][..]), false),
+            (Some(&[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8][..]), true),
+            (Some(&[1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8][..]), true),
+            (Some(&[1][..]), true),
+        ] {
+            assert_eq!(startup_off(value), off, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn watcher_running_follows_the_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, _) = fake_spa("lock");
+        assert!(!watcher_running(&dir), "no lock file");
+        let held = File::options().write(true).create(true).share_mode(0).open(dir.join("watch.lock")).unwrap();
+        assert!(watcher_running(&dir));
+        drop(held);
+        assert!(!watcher_running(&dir), "left over from a stopped watcher");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restart_hint_only_for_the_same_spotify() {
+        assert!(still_running(&[5, 6], &[6, 9]));
+        assert!(!still_running(&[5, 6], &[7]), "Spotify restarted by itself");
+        assert!(!still_running(&[], &[7]));
+    }
+
+    #[test]
+    fn log_time_is_padded() {
+        assert_eq!(log_time([2026, 1, 2, 3, 4, 5]), "2026-01-02 03:04:05");
+    }
+
     #[test]
     fn test_retry_blocked_expires() {
         let now = Instant::now();
@@ -576,26 +792,24 @@ mod tests {
         assert_eq!(fs::read(&spa).unwrap(), original);
         restore(&spa).unwrap(); // no-op when not patched
 
-        // Watcher: a just-written spa is left alone, an older unpatched one gets patched once.
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "must wait for a fresh write to settle");
-        age(&spa);
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Some(vec![]));
+        // Watcher: an unpatched spa gets patched once.
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Tick::Applied { updated: true, skipped: vec![] });
         assert!(is_patched(&spa).unwrap());
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "already patched");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap() == Tick::UpToDate, "already patched");
         assert!(manifest(&spa).unwrap().contains(BR));
         let br2 = "window.solsticeBridge={port:2,token:\"u\"};\n";
-        assert!(watch_tick(&spa, &ext, br2, &mut None).unwrap().is_some(), "a new bridge port or token must re-patch");
+        assert!(applied(watch_tick(&spa, &ext, br2, &mut None)), "a new bridge port or token must re-patch");
         assert!(manifest(&spa).unwrap().contains(br2) && !manifest(&spa).unwrap().contains(BR));
         age(&spa);
-        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR, &mut None).unwrap().is_none());
+        assert!(watch_tick(&dir.join("missing.spa"), &ext, BR, &mut None).unwrap() == Tick::UpToDate);
 
         // User files: loaded after the loader, in name order; a change triggers a re-apply.
         fs::create_dir_all(&ext).unwrap();
         fs::write(ext.join("b.js"), "1").unwrap();
         fs::write(ext.join("a.css"), "body{}").unwrap();
         fs::write(ext.join("notes.txt"), "ignored").unwrap();
-        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Some(vec![]), "extension change must re-apply");
+        assert_eq!(watch_tick(&spa, &ext, BR, &mut None).unwrap(), Tick::Applied { updated: false, skipped: vec![] }, "extension change must re-apply");
         let entries = read_all(&spa);
         let html = String::from_utf8_lossy(&entries[1].1).into_owned();
         assert_eq!(html, format!("<body>{ANCHOR}{TAG}</body>"));
@@ -612,11 +826,11 @@ mod tests {
         }
         set_age(&ext.join("b.js"), -3600);
         age(&spa);
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_none(), "future timestamps must not loop");
+        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap() == Tick::UpToDate, "future timestamps must not loop");
         fs::write(ext.join("a.css"), "body{color:red}").unwrap();
         set_age(&ext.join("a.css"), 3600); // copied-over file keeping an old time
         set_age(&ext.join(""), 3600);
-        assert!(watch_tick(&spa, &ext, BR, &mut None).unwrap().is_some(), "new content must re-apply even with an old mtime");
+        assert!(applied(watch_tick(&spa, &ext, BR, &mut None)), "new content must re-apply even with an old mtime");
         restore(&spa).unwrap();
         assert_eq!(fs::read(&spa).unwrap(), original);
 
