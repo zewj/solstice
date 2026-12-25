@@ -74,6 +74,7 @@ Copy any into the extensions folder. Every action is in the command palette (**A
 | File | What it does |
 |---|---|
 | `0-crash-guard.js` | Crash guard: notices Solstice files that keep throwing right after start and offers to switch them off. |
+| `adblock.js` | Ad blocker: switches off Spotify's ad slots (audio, video, banners) and hides the boxes they leave. To turn it off, use its switch, then quit and reopen Spotify. |
 | `alarm-clock.js` | Alarm clock: wakes you with a playlist at a set time every day, volume rising over 60 seconds. |
 | `album-art-zoom.js` | Album art zoom: the current cover at full resolution in a dialog. |
 | `animated-background.js` | Animated background: blurred, slowly drifting album art behind the main view. |

@@ -1,6 +1,6 @@
 // Hide UI: hide parts of Spotify you don't use (podcasts, audiobooks, individual Home shelves).
 //   Palette: "Hide UI: choose what to hide". The same list is on the plugin's page.
-// Ads and Premium/upsell buttons are deliberately out of scope.
+// Ads are adblock.js's job; Premium/upsell buttons are deliberately out of scope.
 (async () => {
   await solstice.ready;
 

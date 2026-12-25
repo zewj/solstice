@@ -5,7 +5,7 @@ export const YOUR_FILES = "Your files";
 export const CATEGORIES: [group: string, files: string[]][] = [
   ["Playback & queue", [
     "smart-shuffle", "queue-saver", "queue-dedup", "playback-rules", "skip-intros", "auto-skip-filter", "sleep-timer-plus",
-    "loop-section", "playback-speed", "queue-shuffle-in-place", "resume-position", "volume-per-track", "instant-replay", "skip-list", "keep-playing",
+    "loop-section", "playback-speed", "queue-shuffle-in-place", "resume-position", "volume-per-track", "instant-replay", "skip-list", "keep-playing", "adblock",
   ]],
   ["Library & playlists", [
     "playlist-sorter", "playlist-merger", "playlist-splitter", "duplicate-finder", "dead-track-detector", "folders-plus",

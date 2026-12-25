@@ -124,3 +124,4 @@
 
 ## Added later
 101. ✅ Keep Playing in Calls: `keep-playing.js` (undoes Discord's pause; needs the background watcher)
+102. ✅ Ad Blocker: `adblock.js`
