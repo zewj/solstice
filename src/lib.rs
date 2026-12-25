@@ -11,6 +11,7 @@ pub type Res<T> = Result<T, Box<dyn Error>>;
 pub mod bridge;
 mod themes;
 mod win;
+pub use win::keep_output_private;
 
 const LOADER: &str = include_str!("../dist/solstice.js");
 /// The CSS editor. The loader fetches it by this name the first time an editor opens (loader/code-box.ts).
